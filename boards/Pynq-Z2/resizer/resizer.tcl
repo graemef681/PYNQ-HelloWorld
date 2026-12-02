@@ -20,7 +20,7 @@ set script_folder [_tcl::get_script_folder]
 ################################################################
 # Check if script is running in correct Vivado version.
 ################################################################
-set scripts_vivado_version 2020.2
+set scripts_vivado_version 2025.2
 set current_vivado_version [version -short]
 
 if { [string first $scripts_vivado_version $current_vivado_version] == -1 } {
@@ -46,7 +46,7 @@ if { $list_projs eq "" } {
    create_project resizer resizer -part xc7z020clg400-1
 }
 
-set_property  ip_repo_paths ../../ip [current_project]
+set_property ip_repo_paths [file normalize [file join $script_folder ../../ip]] [current_project]
 update_ip_catalog
 
 # CHANGE DESIGN NAME HERE

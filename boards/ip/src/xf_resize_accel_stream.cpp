@@ -18,7 +18,7 @@
 #define INTERPOLATION XF_INTERPOLATION_BILINEAR
 #define MAXDOWNSCALE 9
 
-typedef xf::cv::ap_axiu<DATA_WIDTH,1,1,1> interface_t;
+typedef ap_axiu<DATA_WIDTH,1,1,1> interface_t;
 typedef hls::stream<interface_t> stream_t;
 
 
@@ -97,10 +97,10 @@ void resize_accel(stream_t& src, stream_t& dst,
     #pragma HLS INTERFACE axis register both port=src
     #pragma HLS INTERFACE axis register both port=dst
 
-    #pragma HLS INTERFACE s_axilite port=src_rows              
-    #pragma HLS INTERFACE s_axilite port=src_cols              
-    #pragma HLS INTERFACE s_axilite port=dst_rows              
-    #pragma HLS INTERFACE s_axilite port=dst_cols              
+    #pragma HLS INTERFACE s_axilite port=src_rows
+    #pragma HLS INTERFACE s_axilite port=src_cols
+    #pragma HLS INTERFACE s_axilite port=dst_rows
+    #pragma HLS INTERFACE s_axilite port=dst_cols
     #pragma HLS INTERFACE s_axilite port=return
 
     xf::cv::Mat<TYPE, HEIGHT, WIDTH, NPIX> src_mat(src_rows, src_cols);
@@ -111,7 +111,7 @@ void resize_accel(stream_t& src, stream_t& dst,
     // Convert stream to xf::cv::Mat
     axis2xfMat<DATA_WIDTH, TYPE, HEIGHT, WIDTH, NPIX>(src, src_mat);
     // Run xfOpenCV kernel:
-    xf::cv::resize<INTERPOLATION, TYPE, HEIGHT, WIDTH, HEIGHT, WIDTH, NPIX, MAXDOWNSCALE>(src_mat, dst_mat);
+    xf::cv::resize<INTERPOLATION, TYPE, HEIGHT, WIDTH, HEIGHT, WIDTH, NPIX, false, MAXDOWNSCALE>(src_mat, dst_mat);
     // Convert xf::cv::Mat to stream
     xfMat2axis<DATA_WIDTH, TYPE, HEIGHT, WIDTH, NPIX>(dst_mat, dst);
 

@@ -36,6 +36,12 @@ tests/*.out
 # Python cache files
 ######################
 __pycache__/
+.venv/
+.ipynb_checkpoints/
+*.bak
+*.backup.*
+*.xsa
+*.xsa/
 
 # Customized Makefile/project overrides
 ######################
@@ -47,3 +53,9 @@ user.props
 *.bit
 *.hwh
 *.xclbin
+
+# Generated Vivado/Vitis projects and local dependency checkout
+######################
+.Xil/
+boards/*/resizer/resizer/
+boards/ip/vitis_hls.log

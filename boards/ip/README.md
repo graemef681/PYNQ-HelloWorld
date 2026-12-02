@@ -13,9 +13,9 @@ make
 
 ### Change supported families
 
-By default, the IP is built targeting a specific family or device. 
+By default, the IP is built targeting a specific family or device.
 To make changes to the supported devices or families, you can
-manually locate and edit the following lines in 
+manually locate and edit the following lines in
 `<local_repo>/boards/ip/<ip>/component.xml`:
 
 ```
@@ -29,4 +29,3 @@ After you save it, the supported families are updated.
 ## Licenses
 
 Vitis Libraries License: [Apache License 2.0](https://github.com/Xilinx/Vitis_Libraries/blob/master/LICENSE.txt)
-

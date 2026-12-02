@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Run inside a repository clone on a classic PYNQ 4.0 image. Keep the image's
+# board-native PYNQ installation; this package only supplies notebooks/code.
+python3 -m pip install -e . --no-deps
+python3 -m ipykernel install --user \
+    --name pynq-helloworld --display-name "PYNQ-HelloWorld"
+mkdir -p "overlays/RFSoC4x2"
+
+python3 - <<'PY'
+import importlib.util
+required = ("cv2", "ipywidgets", "matplotlib", "numpy", "pandas", "PIL", "pynq")
+missing = [name for name in required if importlib.util.find_spec(name) is None]
+if missing:
+    print("Missing optional notebook packages:", ", ".join(missing))
+    print("Install them for the full notebook suite before launching Jupyter.")
+else:
+    print("All notebook Python dependencies are available.")
+PY
+
+cat <<'EOF'
+Repository installed for local PYNQ execution.
+
+Copy resizer.bit and resizer.hwh from the build host into:
+  overlays/RFSoC4x2/
+
+Then open pynq_helloworld/notebooks/resizer_resolution_sweep.ipynb using the
+board's Jupyter server. The notebooks auto-detect local RFSoC4x2 execution.
+The live webcam notebook requires a webcam connected to this board.
+EOF

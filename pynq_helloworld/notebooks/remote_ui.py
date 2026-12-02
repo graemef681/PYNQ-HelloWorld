@@ -1,330 +1,430 @@
-# remote_ui.py
-# Two modes selectable on construction:
-#   SimpleCaptureUI(mode="file")   -> File upload only
-#   SimpleCaptureUI(mode="webcam") -> Webcam snapshot only (persistent camera)
-#
-# Overlay auto-loads if bitstream provided.
-# "Run FPGA Resizer" allocates/frees buffers each run.
-# Images displayed at relative real size using shared scale between input/output.
-# On overlay load failure, the original PYNQ error is forwarded (re-raised)
-# and also rendered in the UI with the full traceback.
+"""Webcam-only, fixed-frame PYNQ.remote resizer demo.
 
-from dataclasses import dataclass
-from typing import Optional
-from IPython.display import display, clear_output
+The camera belongs to the machine running the notebook kernel. Frames are
+normalised to one RGB shape, and each DMA transaction finishes before the next
+frame starts. A failed/uncertain DMA transaction requires a fresh overlay and
+kernel after stopping/resetting the remote board: its allocations are deliberately
+retained rather than freed while PL might still access them.
+"""
+
+import asyncio
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from html import escape
+import io
+import time
+import traceback
+
 import ipywidgets as widgets
-import datetime, io, atexit, traceback
-from html import escape as html_escape
-from PIL import Image, ImageOps
-import traitlets
-import matplotlib
-import matplotlib.pyplot as plt
 import numpy as np
-from pynq import allocate, Overlay
-
-# Clean figures
-matplotlib.rcParams["toolbar"] = "none"
+from IPython.display import display
+from PIL import Image
 
 try:
     import cv2
-except Exception:
+except ImportError:
     cv2 = None
 
-
-@dataclass
-class UIState:
-    last_filename: Optional[str] = None
-
-
-def _extract_single_upload(uploader: widgets.FileUpload):
-    v = uploader.value
-    if not v:
-        return None, None
-    if isinstance(v, (tuple, list)):
-        item = v[0]
-        if isinstance(item, dict):
-            return item.get("name"), item.get("content")
-        return getattr(item, "name", None), getattr(item, "content", None)
-    if isinstance(v, dict):
-        (name, payload), = v.items()
-        return name, payload.get("content")
-    return None, None
+# Keep allocations alive after a timeout or cancellation of in-flight hardware.
+# Releasing them before resetting the hardware could corrupt another allocation.
+_QUARANTINED_ENGINES = []
 
 
-def _cv2_bgr_to_pil(frame_bgr):
-    rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-    return Image.fromarray(rgb)
+class FixedFrameResizer:
+    """One fixed pair of RGB DMA buffers and at most one transaction at a time.
 
-
-class SimpleCaptureUI(traitlets.HasTraits):
-    """Single-mode UI for File upload or Webcam snapshot.
-    mode="file"   → file-only UI
-    mode="webcam" → webcam-only UI (persistent camera)
-    bitstream     → overlay auto-load at startup
+    ``overlay`` must expose device, axi_dma_0 and resize_accel_0. ``allocator``
+    follows pynq.allocate(shape=..., dtype=..., target=...). These injectable
+    objects also allow the transaction lifecycle to be tested without a board.
     """
 
-    current_pil = traitlets.Instance(Image.Image, allow_none=True)
+    def __init__(self, overlay, width=640, height=480, allocator=None,
+                 timeout=10.0, poll_interval=0.01):
+        if _QUARANTINED_ENGINES:
+            raise RuntimeError("A previous DMA operation is uncertain; stop/reset the remote board, restart the kernel, then reload the overlay")
+        if not isinstance(width, int) or not isinstance(height, int):
+            raise ValueError("width and height must be integers")
+        if not 2 <= width <= 3840 or not 2 <= height <= 2160:
+            raise ValueError("Input must be between 2×2 and 3840×2160 pixels")
+        if width % 2 or height % 2:
+            raise ValueError("Use even width and height for the half-size output")
+        # Stream width converters pack RGB into 32-bit DMA words. Keeping both
+        # byte counts word-aligned avoids partial-word differences between IPs.
+        if ((width // 2) * (height // 2) * 3) % 4:
+            raise ValueError("Half-size RGB output byte count must be divisible by 4")
+        if timeout <= 0 or poll_interval <= 0:
+            raise ValueError("timeout and poll_interval must be positive")
+        if allocator is None:
+            from pynq import allocate
+            allocator = allocate
+        self.overlay = overlay
+        self.dma = overlay.axi_dma_0
+        self.resizer = overlay.resize_accel_0
+        self.width, self.height = width, height
+        self.output_width, self.output_height = width // 2, height // 2
+        self.timeout, self.poll_interval = float(timeout), float(poll_interval)
+        self._allocator = allocator
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pynq-resizer")
+        self._input = self._output = None
+        self._busy = False
+        self._armed = False
+        self._closed = False
+        self.fault = None
 
-    def __init__(self, width=1280, height=720, bitstream: Optional[str] = None, mode="file"):
-        super().__init__()
-        mode = (mode or "file").strip().lower()
-        assert mode in ("file", "webcam"), 'mode must be "file" or "webcam"'
-        self._mode = mode
-        self.S = UIState()
-        self._out_pil: Optional[Image.Image] = None
-        self._cap: Optional[cv2.VideoCapture] = None
-        self._cam_width = width
-        self._cam_height = height
+    async def _call(self, function, *args):
+        # Some remote operations include synchronous gRPC calls. A worker keeps
+        # the notebook responsive even if a remote call itself stops replying.
+        future = asyncio.get_running_loop().run_in_executor(self._executor, function, *args)
+        return await asyncio.wait_for(asyncio.shield(future), self.timeout)
 
-        # Overlay handles
-        self._overlay: Optional[Overlay] = None
-        self._dma = None
-        self._resizer = None
-
-        # Widgets
-        self.status = widgets.HTML(value="<i>Starting…</i>")
-        self.run_fpga = widgets.Button(description="Run FPGA Resizer", button_style="primary")
-        self.uploader = widgets.FileUpload(accept="image/*", multiple=False, description="Upload")
-        self.snapshot = widgets.Button(description="Snapshot")
-
-        # Layout
-        card_layout = widgets.Layout(
-            width="48%",
-            border="1px solid #e5e7eb",
-            border_radius="12px",
-            padding="10px",
-            box_shadow="0 1px 8px rgba(0,0,0,0.05)",
-            background_color="#fff",
-        )
-        title_style = "margin:0 0 8px 0;font-weight:600;font-size:14px;color:#111827"
-        cap_style = "margin:6px 0 0 0;color:#4b5563;font-size:12px;text-align:center"
-
-        self.input_title = widgets.HTML(f"<p style='{title_style}'>Input</p>")
-        self.input_canvas = widgets.Output(layout=widgets.Layout(min_height="320px"))
-        self.input_caption = widgets.HTML(f"<p style='{cap_style}'><i>—</i></p>")
-        self.input_card = widgets.VBox(
-            [self.input_title, self.input_canvas, self.input_caption], layout=card_layout
-        )
-
-        self.output_title = widgets.HTML(f"<p style='{title_style}'>Output</p>")
-        self.output_canvas = widgets.Output(layout=widgets.Layout(min_height="320px"))
-        self.output_caption = widgets.HTML(f"<p style='{cap_style}'><i>Output Image (empty)</i></p>")
-        self.output_card = widgets.VBox(
-            [self.output_title, self.output_canvas, self.output_caption], layout=card_layout
-        )
-
-        self.row = widgets.HBox(
-            [self.input_card, self.output_card],
-            layout=widgets.Layout(justify_content="space-between", width="100%", gap="16px"),
-        )
-
-        # Events
-        self.run_fpga.on_click(self._on_run_fpga)
-        self.uploader.observe(self._on_upload, names="value")
-        self.snapshot.on_click(self._on_snapshot)
-
-        # Load overlay
-        if bitstream:
-            self._load_overlay(bitstream)
-        else:
-            self.status.value = "<i>Ready. (No overlay loaded yet)</i>"
-
-        atexit.register(self._cleanup)
-
-    # ============================================================
-    # Public
-    def render(self):
-        if self._mode == "file":
-            display(widgets.VBox([self.uploader, self.status, self.run_fpga]))
-        else:
-            self._open_camera()
-            display(widgets.VBox([self.snapshot, self.status, self.run_fpga]))
-        display(self.row)
-        self._render_both()
-
-    # ============================================================
-    def _load_overlay(self, bitstream: str):
-        """Load overlay and initialize fixed IP handles. If this fails,
-        forward PYNQ's error by re-raising, and also render a full traceback in the UI.
-        """
+    def _allocate(self):
+        if self._input is not None:
+            return
+        self._input = self._allocator(
+            shape=(self.height, self.width, 3), dtype=np.uint8,
+            target=self.overlay.device)
         try:
-            self._overlay = Overlay(bitstream)
-            self._dma = self._overlay.axi_dma_0
-            self._resizer = self._overlay.resize_accel_0
-            self.status.value = f"<b>Overlay loaded:</b> {bitstream}"
-        except Exception as e:
-            tb = traceback.format_exc()
-            # Show detailed traceback in the UI
-            self.status.value = (
-                "<div style='color:#b91c1c'><b>Overlay load failed.</b>"
-                f"<pre style='white-space:pre-wrap'>{html_escape(tb)}</pre></div>"
-            )
-            # Forward the original error so users get the real PYNQ exception too
+            self._output = self._allocator(
+                shape=(self.output_height, self.output_width, 3), dtype=np.uint8,
+                target=self.overlay.device)
+        except BaseException:
+            self._input.freebuffer()
+            self._input = None
             raise
+        for channel, buffer in ((self.dma.sendchannel, self._input),
+                                (self.dma.recvchannel, self._output)):
+            maximum = getattr(channel, "_max_size", None)
+            if maximum is not None and buffer.nbytes > maximum:
+                raise ValueError(f"Frame requires {buffer.nbytes} bytes; DMA limit is {maximum}")
+            # These designs map the lower 2 GiB of PS DDR to the DMA.
+            address = int(buffer.physical_address)
+            if address < 0 or address + buffer.nbytes > 0x80000000:
+                raise ValueError("DMA buffer must lie within the lower 2 GiB of PS DDR")
 
-    # ============================================================
-    # Camera
-    def _open_camera(self):
-        if self._mode != "webcam":
-            return
-        if cv2 is None:
-            self.status.value = "<span style='color:#b91c1c'>OpenCV not available.</span>"
-            return
-        if self._cap and self._cap.isOpened():
-            return
-        self._cap = cv2.VideoCapture(0)
-        if not self._cap.isOpened():
-            self.status.value = "<span style='color:#b91c1c'>Cannot open camera.</span>"
-            return
-        self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._cam_width)
-        self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._cam_height)
-        self.status.value = "<i>Camera ready.</i>"
+    def _arm(self, rgb):
+        r = self.resizer
+        # An existing auto-restarting accelerator cannot be safely adopted.
+        control = int(r.read(0x00))
+        if control & 0x80:
+            raise RuntimeError("Accelerator auto-restart is enabled; reload the overlay first")
+        if not control & 0x04:
+            raise RuntimeError("Accelerator is not idle; reload the overlay first")
+        self._input[:] = rgb
+        r.register_map.src_rows = self.height
+        r.register_map.src_cols = self.width
+        r.register_map.dst_rows = self.output_height
+        r.register_map.dst_cols = self.output_width
+        # Mark uncertain before the first write that may arm a transfer.
+        self._armed = True
+        self.dma.recvchannel.transfer(self._output)
+        self.dma.sendchannel.transfer(self._input)
+        r.write(0x00, 0x01)  # single frame; deliberately no auto-restart bit
 
-    def _close_camera(self):
-        if self._cap:
-            try:
-                self._cap.release()
-            except Exception:
-                pass
-            self._cap = None
+    def _completed(self):
+        channels = (self.dma.sendchannel, self.dma.recvchannel)
+        for channel in channels:
+            if channel.error:
+                raise RuntimeError("DMA reported an error; reload the overlay before retrying")
+            if not channel.running:
+                raise RuntimeError("DMA channel halted; reload the overlay before retrying")
+        return all(channel.idle for channel in channels) and bool(self.resizer.read(0x00) & 0x04)
 
-    # ============================================================
-    # File / Snapshot
-    def _on_upload(self, change):
-        if self._mode != "file":
-            return
-        name, content = _extract_single_upload(self.uploader)
-        if not (name and content):
-            self.S.last_filename = None
-            self.current_pil = None
-            self.status.value = "<i>No image selected</i>"
-            self._out_pil = None
-            self._render_both()
-            return
+    def _finish(self):
+        # wait() also invalidates the receive buffer, including copying the
+        # remote allocation back to its host cache. Polling idle alone omits it.
+        self.dma.sendchannel.wait()
+        self.dma.recvchannel.wait()
+        transferred = getattr(self.dma.recvchannel, "transferred", self._output.nbytes)
+        if transferred != self._output.nbytes:
+            raise RuntimeError(f"Expected {self._output.nbytes} output bytes, received {transferred}")
+        self._armed = False
+        return np.array(self._output, copy=True)
+
+    def _quarantine(self, error):
+        self.fault = error
+        if self not in _QUARANTINED_ENGINES:
+            _QUARANTINED_ENGINES.append(self)
+
+    async def resize(self, rgb):
+        """Resize exactly one fixed-shape RGB uint8 frame; return a host copy."""
+        if _QUARANTINED_ENGINES:
+            raise RuntimeError("A previous DMA operation is uncertain; stop/reset the remote board, restart the kernel, then reload the overlay")
+        if self._closed or self.fault is not None:
+            raise RuntimeError("Resizer is closed or faulted; stop/reset the remote board, restart the kernel, then reload the overlay")
+        if self._busy:
+            raise RuntimeError("A frame is already being processed")
+        rgb = np.asarray(rgb)
+        if rgb.shape != (self.height, self.width, 3) or rgb.dtype != np.uint8:
+            raise ValueError(f"Expected uint8 RGB shape {(self.height, self.width, 3)}")
+        self._busy = True
         try:
-            img = Image.open(io.BytesIO(content))
-            img = ImageOps.exif_transpose(img).convert("RGB")
-            self.S.last_filename = name
-            self.current_pil = img
-            self._out_pil = None
-            self.status.value = f"<b>Uploaded:</b> {name}"
-            self._render_both()
-        except Exception as e:
-            self.status.value = f"<span style='color:#b91c1c'>Upload failed: {e}</span>"
-
-    def _on_snapshot(self, _btn):
-        if self._mode != "webcam":
-            return
-        if cv2 is None or not (self._cap and self._cap.isOpened()):
-            self.status.value = "<span style='color:#b91c1c'>Camera not ready.</span>"
-            return
-        ok, frame_bgr = self._cap.read()
-        if not ok or frame_bgr is None:
-            self.status.value = "<span style='color:#b91c1c'>Capture failed.</span>"
-            return
-        img = _cv2_bgr_to_pil(frame_bgr)
-        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        name = f"webcam_{ts}.png"
-        self.S.last_filename = name
-        self.current_pil = img
-        self._out_pil = None
-        self.status.value = f"<b>Snapshot:</b> {name}"
-        self._render_both()
-
-    # ============================================================
-    # FPGA Resize
-    def _on_run_fpga(self, _btn):
-        if self.current_pil is None:
-            self.status.value = "<span style='color:#b45309'>No input image.</span>"
-            return
-        if not (self._dma and self._resizer):
-            self.status.value = "<span style='color:#b45309'>FPGA not ready.</span>"
-            return
-
-        img = self.current_pil.convert("RGB")
-        ow, oh = img.size
-        rf = 2  # half-size
-        nw, nh = max(1, ow // rf), max(1, oh // rf)
-
-        in_buf = out_buf = None
-        try:
-            in_buf = allocate(shape=(oh, ow, 3), dtype=np.uint8, cacheable=1)
-            out_buf = allocate(shape=(nh, nw, 3), dtype=np.uint8, cacheable=1)
-            in_buf[:] = np.asarray(img, dtype=np.uint8)
-
-            r = self._resizer
-            r.register_map.src_rows = oh
-            r.register_map.src_cols = ow
-            r.register_map.dst_rows = nh
-            r.register_map.dst_cols = nw
-
-            d = self._dma
-            d.sendchannel.transfer(in_buf)
-            d.recvchannel.transfer(out_buf)
-            r.write(0x00, 0x81)
-            d.sendchannel.wait()
-            d.recvchannel.wait()
-
-            self._out_pil = Image.fromarray(np.array(out_buf))
-            self.status.value = f"<b>FPGA resize:</b> {ow}×{oh} → {nw}×{nh}"
-            self._render_both()
-        except Exception as e:
-            tb = traceback.format_exc()
-            self.status.value = (
-                "<div style='color:#b91c1c'><b>FPGA resize failed.</b>"
-                f"<pre style='white-space:pre-wrap'>{html_escape(tb)}</pre></div>"
-            )
-            # Forward the error too, in case the caller wants to see it in the notebook output
+            await self._call(self._allocate)
+            await self._call(self._arm, np.ascontiguousarray(rgb))
+            deadline = time.monotonic() + self.timeout
+            while not await self._call(self._completed):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"DMA did not finish within {self.timeout:g} seconds")
+                await asyncio.sleep(self.poll_interval)
+            return await self._call(self._finish)
+        except BaseException as error:
+            # A timed-out RPC may still execute later, including allocating or
+            # arming DMA. Retain the entire owner even if _armed is still false.
+            self._quarantine(error)
             raise
         finally:
-            try: del in_buf
-            except Exception: pass
-            try: del out_buf
-            except Exception: pass
+            self._busy = False
 
-    # ============================================================
-    # Shared scaling renderer
-    def _shared_scale(self, img_in, img_out, target_px=620, dpi=100.0):
-        w_in, h_in = img_in.size if img_in else (0, 0)
-        w_out, h_out = img_out.size if img_out else (0, 0)
-        max_w = max(w_in, w_out, 1)
-        s = target_px / max_w
-        return s, dpi
+    def _free(self):
+        for name in ("_input", "_output"):
+            buffer = getattr(self, name)
+            if buffer is not None:
+                buffer.freebuffer()
+                setattr(self, name, None)
 
-    def _render_one(self, out_box, caption_widget, img, label_html, s, dpi):
-        clear_output(wait=True)
-        if img is None:
-            display(widgets.HTML("<div style='text-align:center;color:#6b7280'><i>(empty)</i></div>"))
-            caption_widget.value = (
-                "<p style='margin:6px 0 0 0;color:#6b7280;font-size:12px;text-align:center'><i>—</i></p>"
-            )
+    async def close(self):
+        """Release idle allocations. Faulted transactions remain quarantined."""
+        if self._busy:
+            raise RuntimeError("Wait for the current frame before closing the resizer")
+        if self._closed:
             return
-        w, h = img.size
-        fig_w = (w * s) / dpi
-        fig_h = (h * s) / dpi
-        fig, ax = plt.subplots(figsize=(fig_w, fig_h), dpi=dpi)
-        ax.imshow(img)
-        ax.set_xticks([]); ax.set_yticks([])
-        for spine in ax.spines.values():
-            spine.set_visible(False)
-        plt.subplots_adjust(left=0, right=1, top=1, bottom=0)
-        display(fig)
-        plt.close(fig)
-        caption_widget.value = (
-            f"<p style='margin:6px 0 0 0;color:#4b5563;font-size:12px;text-align:center'>"
-            f"{label_html}<br>{w}×{h}</p>"
+        self._closed = True
+        if self.fault is None:
+            try:
+                await self._call(self._free)
+            finally:
+                self._executor.shutdown(wait=False)
+        else:
+            self._executor.shutdown(wait=False)
+
+
+class WebcamResizerUI:
+    """Capture → remote FPGA resize → display, serially for every frame.
+
+    Use Start for repeated frames, Stop to finish the current frame, Snapshot
+    for one capture/resize, and ``await ui.close()`` before replacing the UI.
+    The USB webcam must be attached to the notebook kernel host.
+    """
+
+    def __init__(self, width=640, height=480, bitstream=None, mode="webcam",
+                 camera_index=0, fps=5.0, timeout=10.0, *, overlay=None,
+                 allocator=None, camera_factory=None):
+        # Check before Overlay() can reprogram hardware: a timed-out worker may
+        # still be completing writes against the previous design.
+        if _QUARANTINED_ENGINES:
+            raise RuntimeError("A previous DMA operation is uncertain; stop/reset the remote board, restart the kernel, then reload the overlay")
+        if mode != "webcam":
+            raise ValueError("This demo supports mode='webcam' only")
+        if fps <= 0:
+            raise ValueError("fps must be positive")
+        if overlay is None:
+            if not bitstream:
+                raise ValueError("Provide a bitstream or an overlay")
+            from pynq import Overlay
+            overlay = Overlay(bitstream)
+        self.engine = FixedFrameResizer(overlay, width, height, allocator, timeout)
+        self._camera_factory = camera_factory
+        self._camera_index = camera_index
+        self._cap = None
+        self._camera_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="webcam")
+        self._task = None
+        self._close_task = None
+        self._stop_requested = False
+        self._closed = False
+        self._fps = float(fps)
+        self._timeout = float(timeout)
+        self._camera_fault = False
+        self.frames = 0
+        self.metrics = {}
+        self.metrics_history = deque(maxlen=2000)
+        self._completion_times = deque(maxlen=31)
+        self.current_pil = None
+        self._out_pil = None
+        self.status = widgets.HTML("Ready. Click Snapshot to test one frame, then Start.")
+        self.start_button = widgets.Button(description="Start", button_style="success")
+        self.stop_button = widgets.Button(description="Stop", disabled=True)
+        self.snapshot_button = widgets.Button(description="Snapshot", button_style="primary")
+        self.input_image = widgets.Image(format="jpeg")
+        self.output_image = widgets.Image(format="jpeg")
+        self.input_caption = widgets.HTML()
+        self.output_caption = widgets.HTML()
+        self.start_button.on_click(lambda _: self.start())
+        self.stop_button.on_click(lambda _: self.stop())
+        self.snapshot_button.on_click(lambda _: self._schedule(False))
+        self.widget = widgets.VBox([
+            widgets.HTML("<h3>PYNQ-HelloWorld</h3>"),
+            widgets.HBox([self.start_button, self.stop_button, self.snapshot_button]),
+            self.status,
+            widgets.HBox([
+                widgets.VBox([widgets.HTML("<b>Webcam input</b>"), self.input_image,
+                              self.input_caption], layout=widgets.Layout(width="49%")),
+                widgets.VBox([widgets.HTML("<b>FPGA output</b>"), self.output_image,
+                              self.output_caption], layout=widgets.Layout(width="49%")),
+            ]),
+        ])
+
+    def render(self):
+        display(self.widget)
+        return self
+
+    def _buttons(self, busy):
+        unavailable = self._closed or self.engine.fault is not None or self._camera_fault
+        self.start_button.disabled = busy or unavailable
+        self.snapshot_button.disabled = busy or unavailable
+        self.stop_button.disabled = not busy
+
+    def _capture(self):
+        if cv2 is None:
+            raise RuntimeError("Install opencv-python on the notebook kernel host")
+        if self._cap is None:
+            factory = self._camera_factory or cv2.VideoCapture
+            self._cap = factory(self._camera_index)
+            if not self._cap.isOpened():
+                self._cap.release()
+                self._cap = None
+                raise RuntimeError(f"Cannot open USB camera {self._camera_index}")
+            self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.engine.width)
+            self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.engine.height)
+            self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        ok, frame = self._cap.read()
+        if not ok or frame is None:
+            raise RuntimeError("USB camera capture failed")
+        # Camera resolution requests are advisory. Always enforce the DMA shape.
+        frame = cv2.resize(frame, (self.engine.width, self.engine.height),
+                           interpolation=cv2.INTER_AREA)
+        return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+
+    async def _camera_call(self, function):
+        future = asyncio.get_running_loop().run_in_executor(self._camera_executor, function)
+        try:
+            return await asyncio.wait_for(asyncio.shield(future), self._timeout)
+        except (asyncio.TimeoutError, asyncio.CancelledError):
+            self._camera_fault = True
+            raise
+
+    @staticmethod
+    def _jpeg(image):
+        data = io.BytesIO()
+        image.save(data, format="JPEG", quality=85)
+        return data.getvalue()
+
+    async def _frame(self):
+        started = time.monotonic()
+        rgb = await self._camera_call(self._capture)
+        output = await self.engine.resize(rgb)
+        self.current_pil = Image.fromarray(rgb)
+        self._out_pil = Image.fromarray(output)
+        self.input_image.value = self._jpeg(self.current_pil)
+        self.output_image.value = self._jpeg(self._out_pil)
+        # Use one shared display scale to preserve the visible half-size ratio.
+        scale = min(1.0, 560 / self.engine.width)
+        self.input_image.layout.width = f"{int(self.engine.width * scale)}px"
+        self.output_image.layout.width = f"{int(self.engine.output_width * scale)}px"
+        self.input_caption.value = f"{self.engine.width} × {self.engine.height} RGB"
+        self.output_caption.value = f"{self.engine.output_width} × {self.engine.output_height} RGB"
+        self.frames += 1
+        elapsed = time.monotonic() - started
+        completed = time.monotonic()
+        self._completion_times.append(completed)
+        if len(self._completion_times) > 1:
+            displayed_fps = ((len(self._completion_times) - 1) /
+                             (self._completion_times[-1] - self._completion_times[0]))
+        else:
+            displayed_fps = 0.0
+        payload_bytes = (self.engine.width * self.engine.height * 3 +
+                         self.engine.output_width * self.engine.output_height * 3)
+        payload_mbps = payload_bytes * 8 / max(elapsed, 1e-9) / 1_000_000
+        self.metrics = {
+            "frame": self.frames,
+            "timestamp": time.time(),
+            "displayed_fps": displayed_fps,
+            "latency_ms": elapsed * 1000,
+            "raw_payload_mbps": payload_mbps,
+        }
+        self.metrics_history.append(dict(self.metrics))
+        self.status.value = (
+            f"Frame {self.frames} · displayed {displayed_fps:.2f} FPS "
+            f"· latency {elapsed * 1000:.0f} ms "
+            f"· raw payload {payload_mbps:.1f} Mbit/s"
         )
 
-    def _render_both(self):
-        img_in, img_out = self.current_pil, self._out_pil
-        s, dpi = self._shared_scale(img_in, img_out, target_px=620, dpi=100.0)
-        with self.input_canvas:
-            self._render_one(self.input_canvas, self.input_caption, img_in,
-                             f"<b>{self.S.last_filename or '(unnamed)'}</b>", s, dpi)
-        with self.output_canvas:
-            label = "<b>Resized</b>" if img_out else "<i>Output Image (empty)</i>"
-            self._render_one(self.output_canvas, self.output_caption, img_out, label, s, dpi)
+    async def _run(self, repeat):
+        try:
+            while not self._stop_requested:
+                started = time.monotonic()
+                await self._frame()
+                if not repeat:
+                    break
+                await asyncio.sleep(max(0.001, 1 / self._fps - (time.monotonic() - started)))
+        except Exception:
+            details = escape(traceback.format_exc())
+            self.status.value = f"<b>Stopped after an error.</b><pre>{details}</pre>"
+            if self.engine.fault is not None:
+                self.status.value += "Stop/reset the remote board, restart the kernel, then reload the overlay before retrying."
+            if self._camera_fault:
+                self.status.value += "Camera operation timed out; restart the kernel and reconnect the webcam before retrying."
+        finally:
+            self._buttons(False)
 
-    # ============================================================
-    def _cleanup(self):
-        self._close_camera()
+    def _schedule(self, repeat):
+        if self._closed or self.engine.fault is not None or self._camera_fault:
+            raise RuntimeError("UI is closed or faulted; create a new UI after recovery")
+        if self._task is not None and not self._task.done():
+            return self._task
+        loop = asyncio.get_running_loop()
+        self._stop_requested = False
+        self._buttons(True)
+        self._task = loop.create_task(self._run(repeat))
+        return self._task
+
+    def start(self):
+        """Schedule repeated capture/resize. Returns the notebook asyncio task."""
+        return self._schedule(True)
+
+    def stop(self):
+        """Request stop after this frame; return the task to optionally await."""
+        self._stop_requested = True
+        self.stop_button.disabled = True
+        return self._task
+
+    async def snapshot(self):
+        """Capture and resize one frame, waiting for it to finish."""
+        if self._task is not None and not self._task.done():
+            raise RuntimeError("Stop the live loop before taking a snapshot")
+        await self._schedule(False)
+
+    def _release_camera(self):
+        if self._cap is not None:
+            self._cap.release()
+            self._cap = None
+
+    async def _close_resources(self):
+        try:
+            if self._task is not None:
+                try:
+                    await asyncio.shield(self._task)
+                except asyncio.CancelledError:
+                    if not self._task.cancelled():
+                        raise
+            await self.engine.close()
+        finally:
+            try:
+                if not self._camera_fault:
+                    await self._camera_call(self._release_camera)
+            finally:
+                self._camera_executor.shutdown(wait=False)
+                self._buttons(False)
+        self.status.value = "Closed."
+
+    async def close(self):
+        """Finish the active frame, then release camera and idle DMA buffers."""
+        if self._close_task is None:
+            self._closed = True
+            self.stop()
+            self._buttons(True)
+            self._close_task = asyncio.get_running_loop().create_task(self._close_resources())
+        # Cleanup continues if the notebook cell awaiting it is interrupted.
+        await asyncio.shield(self._close_task)
+
+
+# Existing notebook imports continue to work, with webcam as the only mode.
+SimpleCaptureUI = WebcamResizerUI

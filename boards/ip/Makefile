@@ -16,4 +16,3 @@ hls:
 
 clean:
 	rm -rf $(IP) *.log
-
