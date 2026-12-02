@@ -2,8 +2,8 @@
 set -euo pipefail
 
 # Run inside a repository clone on a classic PYNQ 4.0 image. Keep the image's
-# board-native PYNQ installation; this package only supplies notebooks/code.
-python3 -m pip install -e . --no-deps
+# board-native PYNQ installation. The notebooks add their repository helpers to
+# sys.path directly, avoiding pynqutils' package-time overlay download hook.
 python3 -m ipykernel install --user \
     --name pynq-helloworld --display-name "PYNQ-HelloWorld"
 mkdir -p "overlays/RFSoC4x2"
