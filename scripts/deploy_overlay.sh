@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-target="${1:-petalinux@192.168.2.197}"
+target="${1:-xilinx@192.168.2.197}"
 remote_repo="${2:-PYNQ-HelloWorld}"
 board="${3:-RFSoC4x2}"
 local_overlay="boards/${board}/resizer"

@@ -42,7 +42,7 @@ Keep the board image's native PYNQ installation. From the build host, deploy
 the ignored overlay binaries into the clone:
 
 ```sh
-./scripts/deploy_overlay.sh petalinux@192.168.2.197 PYNQ-HelloWorld RFSoC4x2
+./scripts/deploy_overlay.sh xilinx@192.168.2.197 PYNQ-HelloWorld RFSoC4x2
 ```
 
 The notebooks auto-detect local execution from the board device tree. For

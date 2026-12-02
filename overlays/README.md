@@ -12,7 +12,7 @@ For the classic RFSoC4x2 at `192.168.2.197`, run this on the build host after
 the repository has been cloned on the board:
 
 ```sh
-./scripts/deploy_overlay.sh petalinux@192.168.2.197 PYNQ-HelloWorld RFSoC4x2
+./scripts/deploy_overlay.sh xilinx@192.168.2.197 PYNQ-HelloWorld RFSoC4x2
 ```
 
 The notebooks automatically prefer this deployed overlay and fall back to a
