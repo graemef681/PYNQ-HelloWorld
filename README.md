@@ -34,6 +34,10 @@ cd PYNQ-HelloWorld
 ./scripts/setup_classic_board.sh
 ```
 
+Enter the classic image's `xilinx` password if `sudo` prompts. The kernel is
+installed into the board Jupyter environment because its notebook service runs
+as root.
+
 Keep the board image's native PYNQ installation. From the build host, deploy
 the ignored overlay binaries into the clone:
 
