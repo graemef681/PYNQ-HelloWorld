@@ -10,8 +10,6 @@ BOARD_ALIASES = {
     "zcu104": "ZCU104",
     "rfsoc4x2": "RFSoC4x2",
     "rfsoc-4x2": "RFSoC4x2",
-    "pynq-z2": "Pynq-Z2",
-    "pynqz2": "Pynq-Z2",
 }
 
 
@@ -54,7 +52,7 @@ def configure():
 
     Environment overrides:
       PYNQ_HELLOWORLD_MODE=auto|local|remote
-      PYNQ_HELLOWORLD_BOARD=ZCU104|RFSoC4x2|Pynq-Z2
+      PYNQ_HELLOWORLD_BOARD=ZCU104|RFSoC4x2
       PYNQ_HELLOWORLD_OVERLAY=/absolute/path/to/resizer.bit
     """
     if "pynq" in sys.modules:
@@ -90,6 +88,8 @@ def configure():
 
     if not board:
         raise RuntimeError("Could not determine the board; set PYNQ_HELLOWORLD_BOARD")
+    if board not in ("ZCU104", "RFSoC4x2"):
+        raise ValueError(f"Unsupported board {board}; use ZCU104 or RFSoC4x2")
     explicit_overlay = os.getenv("PYNQ_HELLOWORLD_OVERLAY")
     candidates = [Path(explicit_overlay).expanduser()] if explicit_overlay else [
         repo / "overlays" / board / "resizer.bit",

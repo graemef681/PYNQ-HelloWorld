@@ -1,10 +1,14 @@
 """Reusable hardware benchmarks for the PYNQ-HelloWorld notebooks."""
 
 import asyncio
+import csv
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 import io
+import json
+from pathlib import Path
 import statistics
 import time
 
@@ -39,6 +43,17 @@ class ResolutionResult:
     dma_fps: float
 
 
+def changing_rgb_frame(width, height, index):
+    """Return deterministic, non-constant RGB data for either execution mode."""
+    x = np.arange(width, dtype=np.uint16)[None, :]
+    y = np.arange(height, dtype=np.uint16)[:, None]
+    return np.stack((
+        np.broadcast_to((x + index) % 256, (height, width)),
+        np.broadcast_to((y + 3 * index) % 256, (height, width)),
+        (x + y + 7 * index) % 256,
+    ), axis=2).astype(np.uint8)
+
+
 def _summary(samples):
     ordered = sorted(samples)
     return (
@@ -54,6 +69,7 @@ async def benchmark_resolutions(
     frames=25,
     warmup=5,
     timeout=20,
+    poll_interval=0.01,
     progress=print,
 ):
     """Measure fixed-buffer remote DMA/accelerator time at each resolution."""
@@ -61,12 +77,13 @@ async def benchmark_resolutions(
         raise ValueError("frames must be greater than warmup")
     results = []
     for width, height in resolutions:
-        engine = FixedFrameResizer(overlay, width, height, timeout=timeout)
-        frame = np.zeros((height, width, 3), dtype=np.uint8)
+        engine = FixedFrameResizer(
+            overlay, width, height, timeout=timeout, poll_interval=poll_interval)
+        frame = changing_rgb_frame(width, height, 0)
         samples = []
         try:
             for index in range(frames):
-                frame[:] = index
+                frame[:] = changing_rgb_frame(width, height, index)
                 started = time.perf_counter()
                 output = await engine.resize(frame)
                 samples.append(time.perf_counter() - started)
@@ -183,6 +200,75 @@ def _count_stub_calls(engine):
             setattr(stub, name, original)
 
 
+@contextmanager
+def _profile_stub_calls(engine):
+    """Record steady-state generated gRPC calls and their host-side duration."""
+    stubs = (
+        ("mmio", engine.dma.sendchannel._mmio._remote_map._stub),
+        ("buffer", engine._input.stub),
+    )
+    rows, originals, seen = [], [], set()
+
+    def message_size(value):
+        return len(value.SerializeToString()) if hasattr(value, "SerializeToString") else 0
+
+    for label, stub in stubs:
+        for name in ("read", "write", "flush", "invalidate", "physical_address"):
+            key = (id(stub), name)
+            if key in seen or not hasattr(stub, name):
+                continue
+            seen.add(key)
+            original = getattr(stub, name)
+
+            def profiled(*args, _call=original, _name=f"{label}.{name}", **kwargs):
+                started = time.perf_counter()
+                request_bytes = [0]
+
+                def requests(source):
+                    for item in source:
+                        request_bytes[0] += message_size(item)
+                        yield item
+
+                call_args = []
+                for arg in args:
+                    if hasattr(arg, "__next__"):
+                        call_args.append(requests(arg))
+                    else:
+                        request_bytes[0] += message_size(arg)
+                        call_args.append(arg)
+                result = _call(*call_args, **kwargs)
+                if hasattr(result, "__next__"):
+                    def responses():
+                        response_bytes = 0
+                        try:
+                            for item in result:
+                                response_bytes += message_size(item)
+                                yield item
+                        finally:
+                            rows.append({
+                                "rpc": _name,
+                                "duration_ms": (time.perf_counter() - started) * 1000,
+                                "request_bytes": request_bytes[0],
+                                "response_bytes": response_bytes,
+                            })
+                    return responses()
+                rows.append({
+                    "rpc": _name,
+                    "duration_ms": (time.perf_counter() - started) * 1000,
+                    "request_bytes": request_bytes[0],
+                    "response_bytes": message_size(result),
+                })
+                return result
+
+            setattr(stub, name, profiled)
+            originals.append((stub, name, original))
+    try:
+        yield rows
+    finally:
+        for stub, name, original in originals:
+            setattr(stub, name, original)
+
+
 async def count_frame_rpcs(overlay, width=640, height=480, timeout=20):
     """Warm the engine, then count gRPC calls for one steady-state frame."""
     engine = FixedFrameResizer(overlay, width, height, timeout=timeout)
@@ -192,6 +278,31 @@ async def count_frame_rpcs(overlay, width=640, height=480, timeout=20):
         with _count_stub_calls(engine) as counts:
             await engine.resize(frame)
         return dict(counts), sum(counts.values())
+    finally:
+        await engine.close()
+
+
+async def profile_frame_rpcs(overlay, width=640, height=480, timeout=20):
+    """Profile one warmed remote frame and summarize calls by RPC method."""
+    engine = FixedFrameResizer(overlay, width, height, timeout=timeout)
+    frame = changing_rgb_frame(width, height, 0)
+    try:
+        await engine.resize(frame)
+        with _profile_stub_calls(engine) as calls:
+            await engine.resize(changing_rgb_frame(width, height, 1))
+        grouped = {}
+        for call in calls:
+            item = grouped.setdefault(call["rpc"], {
+                "rpc": call["rpc"], "calls": 0, "total_ms": 0,
+                "request_bytes": 0, "response_bytes": 0,
+            })
+            item["calls"] += 1
+            item["total_ms"] += call["duration_ms"]
+            item["request_bytes"] += call["request_bytes"]
+            item["response_bytes"] += call["response_bytes"]
+        for item in grouped.values():
+            item["mean_ms"] = item["total_ms"] / item["calls"]
+        return list(grouped.values()), calls
     finally:
         await engine.close()
 
@@ -208,11 +319,58 @@ def benchmark_mmio_rpc_latency(overlay, samples=100, warmup=10):
         timings.append(time.perf_counter() - started)
     mean, median, p95 = _summary(timings)
     return {
+        "operation": "control_read",
         "samples": samples,
         "mean_ms": mean * 1000,
         "median_ms": median * 1000,
         "p95_ms": p95 * 1000,
     }
+
+
+def benchmark_mmio_write_latency(overlay, samples=100, warmup=10):
+    """Measure repeated, harmless writes of the current row register value."""
+    control = overlay.resize_accel_0
+    value = control.read(0x10)
+    for _ in range(warmup):
+        control.write(0x10, value)
+    timings = []
+    for _ in range(samples):
+        started = time.perf_counter()
+        control.write(0x10, value)
+        timings.append(time.perf_counter() - started)
+    mean, median, p95 = _summary(timings)
+    return {
+        "operation": "src_rows_write",
+        "samples": samples,
+        "mean_ms": mean * 1000,
+        "median_ms": median * 1000,
+        "p95_ms": p95 * 1000,
+    }
+
+
+def save_run(results_dir, metadata, summaries, frames=(), rpcs=(), mmio=()):
+    """Save one readable benchmark run as JSON metadata and small CSV tables."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_id = metadata.get("run_id") or f"{stamp}_{metadata['board']}_{metadata['mode']}"
+    path = Path(results_dir) / run_id
+    path.mkdir(parents=True, exist_ok=False)
+    metadata = {**metadata, "run_id": run_id, "created_utc": stamp}
+    (path / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
+
+    def write_csv(name, rows):
+        rows = records(rows)
+        if not rows:
+            return
+        with (path / name).open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=rows[0])
+            writer.writeheader()
+            writer.writerows(rows)
+
+    write_csv("summary.csv", summaries)
+    write_csv("frames.csv", frames)
+    write_csv("rpcs.csv", rpcs)
+    write_csv("mmio.csv", mmio)
+    return path
 
 
 def estimate_four_rpc(results, current_calls, rpc_latency_ms, proposed_calls=4):
@@ -251,6 +409,7 @@ async def benchmark_network_condition(
     frames=200,
     warmup=10,
     timeout=20,
+    poll_interval=0.01,
     delay_ms=0,
     delay_jitter_ms=0,
     configured_loss_pct=0,
@@ -265,8 +424,9 @@ async def benchmark_network_condition(
     """
     if frames <= warmup:
         raise ValueError("frames must be greater than warmup")
-    engine = FixedFrameResizer(overlay, width, height, timeout=timeout)
-    frame = np.zeros((height, width, 3), dtype=np.uint8)
+    engine = FixedFrameResizer(
+        overlay, width, height, timeout=timeout, poll_interval=poll_interval)
+    frame = changing_rgb_frame(width, height, 0)
     payload_bytes = frame.nbytes + (height // 2) * (width // 2) * 3
     frame_rows = []
     experiment_started = time.perf_counter()
@@ -274,7 +434,7 @@ async def benchmark_network_condition(
     failures = 0
     try:
         for index in range(frames):
-            frame[:] = index % 256
+            frame[:] = changing_rgb_frame(width, height, index)
             started = time.perf_counter()
             error = ""
             success = True
@@ -290,6 +450,8 @@ async def benchmark_network_condition(
             if index >= warmup:
                 frame_rows.append({
                     "condition": label,
+                    "width": width,
+                    "height": height,
                     "frame": index - warmup,
                     "latency_ms": (completed - started) * 1000,
                     "success": success,

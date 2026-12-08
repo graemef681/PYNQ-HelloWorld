@@ -1,178 +1,261 @@
 # PYNQ-HelloWorld
 
-A USB webcam demo that sends fixed-size RGB frames to a remote PYNQ FPGA for
-resizing and displays the results in a Jupyter notebook. Start/Stop controls
-provide a sequential pseudo-live view. There is no image upload mode.
+A USB webcam and synthetic RGB image-resizing demo for **PYNQ.remote** on
+**ZCU104** and **RFSoC4x2**. A workstation sends fixed-size RGB frames to the
+board's FPGA and displays the half-size result in Jupyter. Start/Stop controls
+provide a sequential live view; there is no image-upload mode.
+
+The primary workflow assumes a PYNQ.remote image on the board. Clearly labelled
+classic PYNQ instructions below run the same notebooks locally using the board
+image's native Python environment. This also lets the same RFSoC4x2 compare
+classic PYNQ with PYNQ.remote under the current network conditions.
 
 ![](./demo.png)
 
-## Setup
+## PYNQ.remote setup — default workflow
 
-The repository supports a workstation controlling a PYNQ.remote board and
-local execution on a classic PYNQ 4.0 board. The USB webcam must be connected
-to the machine running the notebook kernel.
-
-For workstation/PYNQ.remote execution:
+1. Boot a PYNQ.remote image for ZCU104 or RFSoC4x2 and connect the board and
+   workstation to the network. The remote server must be reachable on TCP 7967.
+2. Clone this repository on the workstation and provide a PYNQ.remote-enabled
+   PYNQ source checkout for the host installation.
+3. For ZCU104, use the provided matching `resizer.bit` and `resizer.hwh` pair.
+   For RFSoC4x2, build the overlay with Vivado 2025.2 using the instructions
+   below; RFSoC4x2 binaries are not hosted in this repository. Place the pair
+   together under `overlays/<board>/` in the workstation clone.
 
 ```sh
-cd /workspace/phd/PYNQ-HelloWorld
+git clone https://github.com/graemef681/PYNQ-HelloWorld.git
+cd PYNQ-HelloWorld
+export PYNQ_REMOTE_SOURCE=/path/to/PYNQ.remote/applications/PYNQ
 ./scripts/setup_host.sh
 source .venv/bin/activate
+export PYNQ_REMOTE_DEVICES=<board-IP-or-hostname>
+export PYNQ_HELLOWORLD_BOARD=RFSoC4x2  # or ZCU104
 jupyter lab
 ```
 
-`setup_host.sh` uses the editable PYNQ 4.0.0 checkout at
-`/workspace/phd/PYNQ.remote-dev/applications/PYNQ`. Set `PYNQ_REMOTE_SOURCE`
-when it lives elsewhere. The resulting `.venv` contains JupyterLab, webcam and
-plotting dependencies, and the **PYNQ-HelloWorld** kernel.
+`setup_host.sh` creates `.venv` with JupyterLab, webcam/plotting dependencies,
+and the **PYNQ-HelloWorld** kernel. On the development workstation its default
+PYNQ source is `/workspace/phd/PYNQ.remote-dev/applications/PYNQ`; set
+`PYNQ_REMOTE_SOURCE` elsewhere. Activate `.venv` again before later sessions.
 
-For local execution after cloning onto a classic PYNQ board:
+The first notebook cell calls `helloworld_config.configure()` before importing
+PYNQ and reports the mode, board and overlay. `PYNQ_REMOTE_DEVICES` selects remote
+execution; without it, a classic board is detected from its device tree.
+`PYNQ_HELLOWORLD_MODE=local|remote` can explicitly select a mode, and
+`PYNQ_HELLOWORLD_OVERLAY=/absolute/path/resizer.bit` selects an explicit overlay.
+Restart the kernel when changing targets. See [overlay deployment](overlays/README.md)
+for the host-versus-board file locations.
+
+## Classic PYNQ — local execution on the board
+
+Use the board image's native PYNQ 4.0 Python environment. Clone this repository
+onto the board, then run:
 
 ```sh
-git clone -b Remote_HelloWorld https://github.com/graemef681/PYNQ-HelloWorld.git
 cd PYNQ-HelloWorld
+source /usr/local/share/pynq-venv/bin/activate
 ./scripts/setup_classic_board.sh
+unset PYNQ_REMOTE_DEVICES
+export PYNQ_HELLOWORLD_MODE=local
 ```
 
-Enter the classic image's `xilinx` password if `sudo` prompts. The kernel is
-installed into the board Jupyter environment because its notebook service runs
-as root.
+Keep this environment active when running `scripts/run_characterization.py`
+from SSH; use `sudo -E env PATH="$PATH"` before that command so overlay loading
+has root access without losing the PYNQ/XRT paths. The board Jupyter service
+already uses the same PYNQ environment.
 
-Keep the board image's native PYNQ installation. From the build host, deploy
-the ignored overlay binaries into the clone:
+Enter the image's `xilinx` password if `sudo` prompts. The script registers the
+**PYNQ-HelloWorld** kernel in the board Jupyter environment and checks notebook
+dependencies. It does not replace native PYNQ. The classic image's Jupyter
+service runs as root, which is required for overlay clock/MMIO access.
+
+For RFSoC4x2, build the overlay with Vivado 2025.2 first, then copy the generated
+`resizer.bit` and `resizer.hwh` from the build workstation into the board clone:
 
 ```sh
 ./scripts/deploy_overlay.sh xilinx@192.168.2.197 PYNQ-HelloWorld RFSoC4x2
 ```
 
-The notebooks auto-detect local execution from the board device tree. For
-PYNQ.remote execution, set the standard remote-device variable and board before
-launching Jupyter:
+For ZCU104, deploy the provided matching pair instead. Substitute the target
+address and `ZCU104` when appropriate. Open the clone's
+`pynq_helloworld/notebooks/` directory through the board Jupyter server, select
+**PYNQ-HelloWorld**, and run the notebooks. The device tree normally supplies
+the board name; `PYNQ_HELLOWORLD_BOARD` can override it.
+
+### Classic PYNQ with a PYNQ.remote server installed
+
+The RFSoC4x2 at `192.168.2.197` also has the cross-compiled server and its isolated
+runtime libraries in `/opt/pynq-remote/`. Its `pynq-remote.service` listens on TCP
+7967 and starts at boot. Check it over SSH with:
 
 ```sh
-export PYNQ_HELLOWORLD_MODE=remote
-export PYNQ_REMOTE_DEVICES=<remote-IP-or-hostname>
-export PYNQ_HELLOWORLD_BOARD=<board-name>
+sudo systemctl status pynq-remote
+sudo journalctl -u pynq-remote -f
 ```
 
-`PYNQ_HELLOWORLD_OVERLAY` can select an explicit `.bit` file. Local RFSoC4x2
-execution looks first in `overlays/RFSoC4x2/`. Its live webcam notebook requires
-a webcam attached to the RFSoC4x2; synthetic benchmarks do not.
+For a classic measurement, run the notebook in the board Jupyter environment
+with `PYNQ_REMOTE_DEVICES` unset. For a remote measurement, run it in the
+workstation `.venv` with `PYNQ_REMOTE_DEVICES=192.168.2.197` and
+`PYNQ_HELLOWORLD_BOARD=RFSoC4x2`. Run these measurements sequentially: both
+processes control the same FPGA and DMA resources. Finish and close one run
+before the other reloads the overlay.
 
-## Notebook workflow
+## Notebook workflow and measurements
 
-Run these notebooks in order, selecting the **PYNQ-HelloWorld** kernel:
+Select the **PYNQ-HelloWorld** kernel. The simple notebooks are the everyday
+workflow on `main`; the `testing` branch is for later campaign scripts, network
+condition sweeps, captured datasets and generated reports.
 
-1. `resizer_remote_cam.ipynb` — live C920 input and FPGA output, with displayed
-   FPS as the main metric and extractable latency/throughput history.
-2. `resizer_resolution_sweep.ipynb` — measured FPS versus resolution and raw
-   RGB payload, with tables and plots.
-3. `resizer_pipeline_profile.ipynb` — camera, colour conversion, DMA/RPC and
-   JPEG stage timings.
-4. `resizer_rpc_study.ipynb` — measured 43-call path versus the proposed
-   four-RPC DMA driver, including projected speedup graphs.
-5. `resizer_network_conditions.ipynb` — FPS, latency distribution, jitter,
-   throughput and failures under controlled delay, loss and bandwidth limits.
+| Notebook | Purpose |
+|---|---|
+| `resizer_remote_cam.ipynb` | Live webcam input and FPGA output, displayed FPS and per-frame latency/throughput history. |
+| `resizer_characterization.ipynb` | Changing synthetic frames, classic/remote processing, RPC/buffer/MMIO measurements and saved run files. |
+| `resizer_resolution_sweep.ipynb` | Synthetic RGB payload scaling, reusable buffers, FPS, latency, tables and plots. |
+| `resizer_pipeline_profile.ipynb` | Camera capture, colour conversion, resize/DMA and JPEG stage timings. |
+| `resizer_rpc_study.ipynb` | Current RPC methods/counts and the proposed four-RPC DMA-driver projection. Remote mode only. |
+| `resizer_network_conditions.ipynb` | Per-frame and summary measurements labelled with network conditions. Remote mode only. |
+| `resizer_benchmark.ipynb` | Combined resolution, pipeline and RPC experiments. |
 
-The benchmark notebooks contain the measured ZCU104 baseline as Markdown and
-executable cells to regenerate tables and graphs. The network notebook can
-export per-frame and summary CSV files for further analysis.
-`resizer_benchmark.ipynb` provides the resolution, stage and RPC experiments in
-one combined notebook when a single report is more convenient.
+For the repeatable command-line equivalent, use `scripts/run_characterization.py`.
+See [benchmarking](docs/benchmarking.md) for setup, parameters and result fields,
+and [data flow](docs/data-flow.md) for the DMA/RPC boundary.
 
-Build or deploy a matching `resizer.bit` and `resizer.hwh`, then open
-`pynq_helloworld/notebooks/resizer_remote_cam.ipynb`. Its first cell calls
-`helloworld_config.configure()` before importing PYNQ and reports the selected
-local/remote mode, board and overlay. Restart the kernel when changing targets.
+Recorded ZCU104 results in existing notebooks are historical examples, not
+measurements of the current board or network. Run the cells to regenerate them.
+The four-RPC comparison is a projection in which each transfer or wait driver
+call maps to one RPC; it is not a measurement of an implemented replacement
+driver. Count the actual RPCs for each run rather than assuming a fixed count.
 
-## Using the webcam
+The controlled comparison uses the same changing RGB `uint8` frames, dimensions,
+frame count and overlay in classic and remote mode. Its processing boundary
+starts when a ready RGB frame is handed to the resizer and ends when the resized
+output is available to Python. The boundary includes buffer population, DMA
+control/completion, accelerator control and output synchronization. Buffer
+allocation and overlay download are setup costs and should be reported
+separately from steady-state frame processing.
 
-1. Run the setup and UI cells, then click **Snapshot** to test a single frame.
-2. Check the image colours and the 640×480 input / 320×240 output dimensions.
-3. Click **Start** for repeated capture → transfer → resize → display.
-4. Click **Stop** to finish the current frame and pause. Start resumes with the
-   same buffers. The notebook includes an optional 100-frame check.
-5. Run `await ui.close()` before replacing a healthy UI or changing dimensions.
+```text
+synthetic: changing RGB frame ────────────────────────────┐
+webcam:    capture → BGR-to-RGB conversion/normalisation ──┤
+                                                        ↓
+                    RGB input → DMA/FPGA resize → RGB output
+                                                        ↓
+webcam display:                              JPEG → widget → browser
+```
 
-The update rate includes network traffic and display encoding. The `fps` setting
-caps updates; it is not a guaranteed video rate. OpenCV captures on the kernel
-host, which may differ from the computer running your browser.
+The remote path additionally transports input/output buffer data and control
+RPCs across the network. Report MMIO/control RPC time, buffer-stream RPC time,
+RPC method counts and payload bytes alongside the total frame boundary. RPC
+timings can overlap or include serialization and transport; their sum is not a
+direct measure of FPGA execution time. Raw RGB payload throughput is useful
+application data divided by elapsed time, not Ethernet wire throughput.
+
+Synthetic results isolate the processing boundary from camera capture and
+display work. Webcam results describe the complete application and therefore
+have a lower displayed FPS. Compare classic and remote on the same board for
+architectural conclusions; comparing ZCU104 with RFSoC4x2 also changes hardware.
+
+### Results and later network campaigns
+
+Each run writes `results/<run-id>/metadata.json`, `frames.csv`, `summary.csv`,
+`rpcs.csv` and `mmio.csv`. Include the board, classic/remote mode, software
+versions, overlay identity, frame shape, warmup/measured counts, input/output
+payload sizes, timestamps and failure details with each run. Retain raw samples
+so FPS, latency percentiles, frame-time jitter and useful-data throughput can be
+recalculated and plotted. Keep large campaign datasets and generated reports on
+`testing`, with a small manifest that describes each run.
+
+The network-condition parameters are **latency, jitter, packet loss and bandwidth**
+(`delay_ms`, `jitter_ms`, `loss_pct`, `bandwidth_mbit`). They label externally
+applied conditions for now. Record requested settings and independently observed
+network conditions, with the shaping interface/direction and tool version. A
+baseline means the current network without deliberately added impairment, not
+zero latency or zero loss. Application/RPC failures are not packet-loss
+measurements; TCP retransmissions may hide loss while increasing frame latency.
+
+## USB webcam — classic and remote
+
+A compatible USB UVC webcam can plug directly into a supported board's USB host
+port and run this demo using classic PYNQ. Confirm the camera enumerates before
+opening the notebook:
+
+```sh
+lsusb
+ls -l /dev/video*
+```
+
+OpenCV captures on the machine running the notebook kernel. With classic PYNQ,
+attach the webcam to the board. With the default workstation PYNQ.remote
+workflow, attach it to the workstation. A camera attached to the board is not
+automatically forwarded to a remote workstation kernel. The browser may be on
+a third machine without changing where capture occurs.
+
+1. Run the setup/UI cells and click **Snapshot** to test one frame.
+2. Check colours and the initial 640×480 input / 320×240 output dimensions.
+3. Click **Start** for repeated capture → resize → display.
+4. Click **Stop** to finish the current frame and pause; Start reuses the buffers.
+5. Run `await ui.close()` before replacing the UI or changing dimensions.
+
+The `fps` setting caps updates; it does not guarantee a video rate. Displayed
+FPS includes capture, RGB conversion, JPEG encoding and notebook updates in
+addition to the processing boundary. Synthetic testing needs no webcam.
 
 ## DMA lifecycle and debugging
 
-The old UI wrote `0x81` to the accelerator, enabling auto-restart, while allocating
-new buffers and potentially changing dimensions on every run. The reference
-`origin/master` edge notebook also uses auto-restart, but programs dimensions
-once and reuses the buffers. The webcam implementation now uses single-shot
-`0x01` starts, fixed dimensions and one reusable input/output buffer pair.
-
-Each capture is normalized to the configured RGB dimensions. The receive DMA
-is armed before sending input, and the next frame starts only after both DMA
-channels and the accelerator finish. PYNQ's `wait()` is then called to perform
-its receive-cache invalidation, including remote-to-host synchronization.
+The implementation uses single-shot accelerator starts (`0x01`), fixed
+dimensions and one reusable input/output buffer pair. It arms receive DMA
+before sending input and starts the next frame after both DMA channels and the
+accelerator finish. PYNQ's `wait()` performs receive-cache invalidation,
+including remote-to-host synchronization.
 
 Errors and deadlines stop the loop and show a traceback. After an uncertain
-DMA/RPC failure, buffers remain retained and retry is blocked. **Stop/reset the
-remote board before restarting the kernel and reloading the overlay.** A kernel
-restart alone does not establish that DMA has stopped. Do not manually free
-active buffers or clear the fault latch. Reconnect the camera and restart the
-kernel after a camera timeout.
+DMA/RPC failure, allocations remain retained and retry is blocked. **Stop/reset
+the board before restarting the kernel and reloading the overlay.** A kernel
+restart alone does not establish that DMA stopped. Do not manually free active
+buffers or clear the fault latch. Reconnect the webcam and restart the kernel
+after a camera timeout.
 
-Input dimensions must be even and within 3840×2160; output is half-size, with
-its RGB byte count divisible by four. DMA buffers must be within the lower
-2 GiB of PS DDR mapped by these overlays. Use 640×480 initially. A ZCU104 at
-`192.168.2.249` passed a 100-frame fixed-buffer hardware test. The complete UI
-also processed 30 changing 640×480 frames from a Logitech C920 USB webcam into
-320×240 FPGA output without a DMA fault, at 18 displayed frames/s. Mocked tests
-cover transaction ordering, buffer reuse, synchronization, stop/restart and
-errors.
+Input dimensions must be even and within 3840×2160; output is half-size and its
+RGB byte count must be divisible by four. DMA buffers must lie in the lower
+2 GiB of PS DDR mapped by these overlays. Start with 640×480.
 
-Run the mocked regression tests without a board (with UI dependencies installed):
+Run the mocked lifecycle tests without a board after activating the host venv:
 
 ```sh
 python -m unittest discover -s tests -v
 ```
 
-## Supported Boards
+## Supported boards and Vivado 2025.2 build
 
-Currently this repository is supporting:
-
-* **Zynq-7000 boards**: Pynq-Z2
-* **Zynq Ultrascale boards**: ZCU104, RFSoC4x2
-
-## Building the overlay with Vivado 2025.2
-
-The block design scripts target **Vivado 2025.2** for Pynq-Z2, ZCU104,
-and RFSoC4x2. Source your Vivado 2025.2 `settings64.sh` before building.
-The RFSoC4x2 target uses `xczu48dr-ffvg1517-2-e` and the Real Digital
-board part `realdigital.org:rfsoc4x2:part0:1.0`. Install the
+The supported targets are **ZCU104** and **RFSoC4x2**. Source Vivado 2025.2's
+`settings64.sh` before building. RFSoC4x2 uses `xczu48dr-ffvg1517-2-e` and the
+Real Digital board part `realdigital.org:rfsoc4x2:part0:1.0`. Install the
 [Real Digital board files](https://github.com/RealDigitalOrg/RFSoC4x2-BSP/tree/master/board_files)
-in Vivado's board repository if that board part is unavailable. Its preset
-supplies the board-specific DDR and peripheral configuration; this overlay
-uses the PS and programmable logic only, without RF converter IP.
+if that board part is unavailable. Its preset supplies DDR/peripheral
+configuration; this overlay uses the PS and PL without RF converter IP.
 
 The exported `xilinx.com:hls:resize_accel:1.0` IP must be available under
-`boards/ip` (the build expects `boards/ip/resize/resize/impl/ip/component.xml`).
-It must support the target device family, including `zynquplusRFSOC` for
-RFSoC4x2. The block design update does not migrate the separate HLS build
-flow to Vitis 2025.2; prepare the exported IP before running these commands.
+`boards/ip`; the build expects
+`boards/ip/resize/resize/impl/ip/component.xml`. Its supported families must
+include `zynquplusRFSOC` for RFSoC4x2. Prepare the exported HLS IP before running
+the block-design commands; see [the HLS sources](boards/ip/README.md).
 
 ```sh
-# Create and validate the block design only:
+# Create and validate only the block design:
 make -C boards/RFSoC4x2/resizer block_design
 
-# Or build the bitstream and check routed timing from a clean project directory:
+# Build the bitstream and check routed timing:
 make -C boards/RFSoC4x2/resizer
 ```
 
-Substitute `Pynq-Z2` or `ZCU104` to build either existing target. You can
-select a specific executable with `VIVADO=/path/to/Vivado/2025.2/bin/vivado`.
-The full build produces `resizer.bit` and `resizer.hwh` in the selected
-board's `resizer` directory. Before rerunning a build, `make clean` in that
-directory removes the generated Vivado project (including any GUI edits).
-The RFSoC4x2 DMA maps the lower 2 GiB of PS DDR, as on ZCU104; runtime DMA
-buffers must be allocated within that range.
+Set `VIVADO=/path/to/Vivado/2025.2/bin/vivado` to select an executable. The build
+produces `resizer.bit` and `resizer.hwh` in the board's `resizer` directory.
+`make clean` there removes the generated Vivado project, including GUI edits.
+Both targets map the lower 2 GiB of PS DDR for runtime DMA buffers.
+The provided ZCU104 `.bit`/`.hwh` pair can be used without rebuilding. RFSoC4x2
+users must build and deploy their own pair; its binaries are not hosted.
 
 ## License
 
-**PYNQ** License : [BSD 3-Clause License](https://github.com/Xilinx/PYNQ/blob/master/LICENSE)
+**PYNQ** License: [BSD 3-Clause License](https://github.com/Xilinx/PYNQ/blob/master/LICENSE)

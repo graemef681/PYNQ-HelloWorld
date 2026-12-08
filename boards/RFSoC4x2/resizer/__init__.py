@@ -1,1 +1,1 @@
-../../Pynq-Z2/resizer/__init__.py
+"""RFSoC4x2 resizer overlay build files."""
