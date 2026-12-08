@@ -1,11 +1,16 @@
 # Benchmark workflow
 
 The first comparison uses the same deterministic, changing RGB frames in both
-execution modes. Frame generation happens before the timer. The measured region
-is one `FixedFrameResizer.resize()` call: host-buffer copy, accelerator register
-writes, DMA setup, completion polling, both waits, cache synchronization and the
-returned output copy. It is an application transfer measurement, not pure FPGA
-kernel time or Ethernet wire throughput.
+execution modes. Frame generation and `FixedFrameResizer.resize()` have separate
+timers inside one complete pipeline timer. The resize region includes host-buffer
+copy, accelerator register writes, DMA setup, completion polling, both waits,
+cache synchronization and the returned output copy. It is an application
+measurement, not pure FPGA kernel time or Ethernet wire throughput.
+
+The current framework records generation separately and reports both resize-only
+latency and complete generation-plus-resize pipeline FPS. See the
+[timing model](timing-model.md) for the nested stage budget and the limits of
+client-only RPC attribution.
 
 ## Repeatable baseline
 
@@ -14,7 +19,7 @@ Run one client at a time. From either the workstation virtual environment or a
 classic PYNQ terminal in the repository:
 
 ```sh
-./scripts/run_characterization.py --frames 50 --warmup 5 --condition baseline
+./scripts/run_characterization.py --frames 30 --warmup 5 --condition baseline
 ```
 
 On a classic PYNQ 4.0 image, first run
@@ -33,6 +38,9 @@ Each run creates `results/<timestamp>_<board>_<mode>/`:
 - `frames.csv` — one application-transfer observation per frame;
 - `rpcs.csv` — one warmed-frame RPC profile in remote mode, when applicable;
 - `mmio.csv` — control-register read and write timing.
+
+`--frames` is the number of measured frames per resolution and cannot be below
+30. Warmup frames are additional and are never written to `frames.csv`.
 
 The main branch contains this small reproducible baseline. A separate `testing`
 branch can later add network-control scripts and captured datasets without

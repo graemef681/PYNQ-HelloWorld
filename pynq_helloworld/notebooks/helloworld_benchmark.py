@@ -66,15 +66,15 @@ def _summary(samples):
 async def benchmark_resolutions(
     overlay,
     resolutions=DEFAULT_RESOLUTIONS,
-    frames=25,
+    frames=30,
     warmup=5,
     timeout=20,
     poll_interval=0.01,
     progress=print,
 ):
     """Measure fixed-buffer remote DMA/accelerator time at each resolution."""
-    if frames <= warmup:
-        raise ValueError("frames must be greater than warmup")
+    if frames < 30:
+        raise ValueError("frames is the measured-frame count and must be at least 30")
     results = []
     for width, height in resolutions:
         engine = FixedFrameResizer(
@@ -82,7 +82,7 @@ async def benchmark_resolutions(
         frame = changing_rgb_frame(width, height, 0)
         samples = []
         try:
-            for index in range(frames):
+            for index in range(frames + warmup):
                 frame[:] = changing_rgb_frame(width, height, index)
                 started = time.perf_counter()
                 output = await engine.resize(frame)
@@ -118,8 +118,8 @@ async def benchmark_webcam_stages(
     timeout=20,
 ):
     """Time capture, colour conversion, FPGA/RPC and two display JPEGs."""
-    if frames <= warmup:
-        raise ValueError("frames must be greater than warmup")
+    if frames < 30:
+        raise ValueError("frames is the measured-frame count and must be at least 30")
     camera = cv2.VideoCapture(camera_index, cv2.CAP_V4L2)
     if not camera.isOpened():
         raise RuntimeError(f"Cannot open /dev/video{camera_index}")
@@ -129,7 +129,7 @@ async def benchmark_webcam_stages(
     engine = FixedFrameResizer(overlay, width, height, timeout=timeout)
     samples = {name: [] for name in ("capture", "convert", "dma_rpc", "jpeg", "total")}
     try:
-        for _ in range(frames):
+        for _ in range(frames + warmup):
             t0 = time.perf_counter()
             ok, bgr = camera.read()
             t1 = time.perf_counter()
@@ -210,7 +210,7 @@ def _profile_stub_calls(engine):
     rows, originals, seen = [], [], set()
 
     def message_size(value):
-        return len(value.SerializeToString()) if hasattr(value, "SerializeToString") else 0
+        return value.ByteSize() if hasattr(value, "ByteSize") else 0
 
     for label, stub in stubs:
         for name in ("read", "write", "flush", "invalidate", "physical_address"):
@@ -295,6 +295,9 @@ async def profile_frame_rpcs(overlay, width=640, height=480, timeout=20):
             item = grouped.setdefault(call["rpc"], {
                 "rpc": call["rpc"], "calls": 0, "total_ms": 0,
                 "request_bytes": 0, "response_bytes": 0,
+                "grpc_codec_ms": None, "network_ms": None,
+                "server_queue_ms": None, "server_handler_ms": None,
+                "server_c_backend_ms": None,
             })
             item["calls"] += 1
             item["total_ms"] += call["duration_ms"]
@@ -422,43 +425,53 @@ async def benchmark_network_condition(
     uses TCP, so packet retransmissions generally appear here as latency/jitter.
     ``failures`` counts application-visible exceptions rather than IP packets.
     """
-    if frames <= warmup:
-        raise ValueError("frames must be greater than warmup")
+    if frames < 30:
+        raise ValueError("frames is the measured-frame count and must be at least 30")
     engine = FixedFrameResizer(
         overlay, width, height, timeout=timeout, poll_interval=poll_interval)
     frame = changing_rgb_frame(width, height, 0)
     payload_bytes = frame.nbytes + (height // 2) * (width // 2) * 3
     frame_rows = []
-    experiment_started = time.perf_counter()
-    measurement_started = None
     failures = 0
     try:
-        for index in range(frames):
+        for index in range(frames + warmup):
+            pipeline_started = time.perf_counter()
+            cpu_started = time.process_time()
+            generation_started = pipeline_started
             frame[:] = changing_rgb_frame(width, height, index)
-            started = time.perf_counter()
+            generation_ended = time.perf_counter()
+            resize_started = generation_ended
             error = ""
             success = True
+            stages = {}
             try:
-                await engine.resize(frame)
+                await engine.resize(frame, timings=stages)
             except Exception as exc:
                 success = False
                 failures += 1
                 error = f"{type(exc).__name__}: {exc}"
             completed = time.perf_counter()
-            if index == warmup:
-                measurement_started = started
+            cpu_ended = time.process_time()
             if index >= warmup:
+                pipeline_ms = (completed - pipeline_started) * 1000
+                generation_ms = (generation_ended - generation_started) * 1000
+                resize_ms = (completed - resize_started) * 1000
                 frame_rows.append({
                     "condition": label,
                     "width": width,
                     "height": height,
                     "frame": index - warmup,
-                    "latency_ms": (completed - started) * 1000,
+                    "generation_ms": generation_ms,
+                    **stages,
+                    "latency_ms": resize_ms,
+                    "pipeline_latency_ms": pipeline_ms,
+                    "pipeline_unattributed_ms": max(0, pipeline_ms - generation_ms - resize_ms),
+                    "client_process_cpu_ms": (cpu_ended - cpu_started) * 1000,
                     "success": success,
                     "error": error,
                     "payload_kib": payload_bytes / 1024,
                     "instant_payload_mbps": (
-                        payload_bytes * 8 / max(completed - started, 1e-9) / 1_000_000
+                        payload_bytes * 8 / max(completed - resize_started, 1e-9) / 1_000_000
                         if success else 0
                     ),
                 })
@@ -469,11 +482,11 @@ async def benchmark_network_condition(
             if progress and (index + 1) % 50 == 0:
                 progress(f"{label}: {index + 1}/{frames} frames")
     finally:
-        measurement_ended = time.perf_counter()
         await engine.close()
     successful = [row for row in frame_rows if row["success"]]
     latencies = [row["latency_ms"] for row in successful]
-    duration = max(measurement_ended - (measurement_started or experiment_started), 1e-9)
+    pipeline_latencies = [row["pipeline_latency_ms"] for row in successful]
+    duration = max(sum(pipeline_latencies) / 1000, 1e-9)
     ordered = sorted(latencies)
 
     def percentile(fraction):
@@ -493,6 +506,7 @@ async def benchmark_network_condition(
         "successful_frames": len(successful),
         "failures": failures,
         "application_fps": len(successful) / duration,
+        "mean_pipeline_ms": statistics.mean(pipeline_latencies) if pipeline_latencies else float("nan"),
         "mean_latency_ms": statistics.mean(latencies) if latencies else float("nan"),
         "p50_latency_ms": statistics.median(latencies) if latencies else float("nan"),
         "p95_latency_ms": percentile(0.95),
@@ -500,7 +514,25 @@ async def benchmark_network_condition(
         "latency_jitter_std_ms": statistics.pstdev(latencies) if len(latencies) > 1 else 0,
         "tail_jitter_p95_p50_ms": percentile(0.95) - percentile(0.50),
         "payload_throughput_mbps": len(successful) * payload_bytes * 8 / duration / 1_000_000,
+        "grpc_codec_ms": None,
+        "network_ms": None,
+        "server_queue_ms": None,
+        "server_handler_ms": None,
+        "server_c_backend_ms": None,
+        "fpga_compute_ms": None,
     }
+    for name in (
+        "generation_ms", "host_prepare_ms", "allocation_ms",
+        "input_buffer_copy_ms", "control_dma_start_ms",
+        "completion_poll_ms", "wait_output_sync_ms",
+        "resize_unattributed_ms", "pipeline_unattributed_ms",
+        "client_process_cpu_ms", "accelerator_check_ms",
+        "dimension_config_ms", "recv_transfer_ms", "send_transfer_ms",
+        "accelerator_start_ms", "completion_check_ms", "poll_sleep_ms",
+        "send_wait_ms", "recv_wait_ms", "output_copy_ms",
+    ):
+        values = [row.get(name, 0) for row in successful]
+        summary[f"mean_{name}"] = statistics.mean(values) if values else float("nan")
     return summary, frame_rows
 
 

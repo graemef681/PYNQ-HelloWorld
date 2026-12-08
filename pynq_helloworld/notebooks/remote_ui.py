@@ -101,24 +101,40 @@ class FixedFrameResizer:
             if address < 0 or address + buffer.nbytes > 0x80000000:
                 raise ValueError("DMA buffer must lie within the lower 2 GiB of PS DDR")
 
-    def _arm(self, rgb):
+    def _copy_input(self, rgb):
+        self._input[:] = rgb
+
+    def _arm(self, timings=None):
         r = self.resizer
+        started = time.perf_counter()
         # An existing auto-restarting accelerator cannot be safely adopted.
         control = int(r.read(0x00))
         if control & 0x80:
             raise RuntimeError("Accelerator auto-restart is enabled; reload the overlay first")
         if not control & 0x04:
             raise RuntimeError("Accelerator is not idle; reload the overlay first")
-        self._input[:] = rgb
+        checked = time.perf_counter()
         r.register_map.src_rows = self.height
         r.register_map.src_cols = self.width
         r.register_map.dst_rows = self.output_height
         r.register_map.dst_cols = self.output_width
+        configured = time.perf_counter()
         # Mark uncertain before the first write that may arm a transfer.
         self._armed = True
         self.dma.recvchannel.transfer(self._output)
+        recv_armed = time.perf_counter()
         self.dma.sendchannel.transfer(self._input)
+        send_armed = time.perf_counter()
         r.write(0x00, 0x01)  # single frame; deliberately no auto-restart bit
+        accelerator_started = time.perf_counter()
+        if timings is not None:
+            timings.update({
+                "accelerator_check_ms": (checked - started) * 1000,
+                "dimension_config_ms": (configured - checked) * 1000,
+                "recv_transfer_ms": (recv_armed - configured) * 1000,
+                "send_transfer_ms": (send_armed - recv_armed) * 1000,
+                "accelerator_start_ms": (accelerator_started - send_armed) * 1000,
+            })
 
     def _completed(self):
         channels = (self.dma.sendchannel, self.dma.recvchannel)
@@ -129,23 +145,34 @@ class FixedFrameResizer:
                 raise RuntimeError("DMA channel halted; reload the overlay before retrying")
         return all(channel.idle for channel in channels) and bool(self.resizer.read(0x00) & 0x04)
 
-    def _finish(self):
+    def _finish(self, timings=None):
         # wait() also invalidates the receive buffer, including copying the
         # remote allocation back to its host cache. Polling idle alone omits it.
+        started = time.perf_counter()
         self.dma.sendchannel.wait()
+        send_waited = time.perf_counter()
         self.dma.recvchannel.wait()
+        recv_waited = time.perf_counter()
         transferred = getattr(self.dma.recvchannel, "transferred", self._output.nbytes)
         if transferred != self._output.nbytes:
             raise RuntimeError(f"Expected {self._output.nbytes} output bytes, received {transferred}")
         self._armed = False
-        return np.array(self._output, copy=True)
+        output = np.array(self._output, copy=True)
+        copied = time.perf_counter()
+        if timings is not None:
+            timings.update({
+                "send_wait_ms": (send_waited - started) * 1000,
+                "recv_wait_ms": (recv_waited - send_waited) * 1000,
+                "output_copy_ms": (copied - recv_waited) * 1000,
+            })
+        return output
 
     def _quarantine(self, error):
         self.fault = error
         if self not in _QUARANTINED_ENGINES:
             _QUARANTINED_ENGINES.append(self)
 
-    async def resize(self, rgb):
+    async def resize(self, rgb, timings=None):
         """Resize exactly one fixed-shape RGB uint8 frame; return a host copy."""
         if _QUARANTINED_ENGINES:
             raise RuntimeError("A previous DMA operation is uncertain; stop/reset the remote board, restart the kernel, then reload the overlay")
@@ -153,19 +180,67 @@ class FixedFrameResizer:
             raise RuntimeError("Resizer is closed or faulted; stop/reset the remote board, restart the kernel, then reload the overlay")
         if self._busy:
             raise RuntimeError("A frame is already being processed")
+        resize_started = time.perf_counter()
+        prepared_started = resize_started
         rgb = np.asarray(rgb)
         if rgb.shape != (self.height, self.width, 3) or rgb.dtype != np.uint8:
             raise ValueError(f"Expected uint8 RGB shape {(self.height, self.width, 3)}")
+        rgb = np.ascontiguousarray(rgb)
+        prepared_ended = time.perf_counter()
         self._busy = True
         try:
+            allocate_started = time.perf_counter()
             await self._call(self._allocate)
-            await self._call(self._arm, np.ascontiguousarray(rgb))
+            allocate_ended = time.perf_counter()
+            copy_started = allocate_ended
+            await self._call(self._copy_input, rgb)
+            copy_ended = time.perf_counter()
+            arm_started = copy_ended
+            await self._call(self._arm, timings)
+            arm_ended = time.perf_counter()
+            poll_started = arm_ended
+            polls = 0
+            check_elapsed = 0
+            sleep_elapsed = 0
             deadline = time.monotonic() + self.timeout
-            while not await self._call(self._completed):
+            while True:
+                check_started = time.perf_counter()
+                completed = await self._call(self._completed)
+                check_elapsed += time.perf_counter() - check_started
+                if completed:
+                    break
+                polls += 1
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"DMA did not finish within {self.timeout:g} seconds")
+                sleep_started = time.perf_counter()
                 await asyncio.sleep(self.poll_interval)
-            return await self._call(self._finish)
+                sleep_elapsed += time.perf_counter() - sleep_started
+            poll_ended = time.perf_counter()
+            finish_started = poll_ended
+            output = await self._call(self._finish, timings)
+            finish_ended = time.perf_counter()
+            if timings is not None:
+                top_level = {
+                    "host_prepare_ms": (prepared_ended - prepared_started) * 1000,
+                    "allocation_ms": (allocate_ended - allocate_started) * 1000,
+                    "input_buffer_copy_ms": (copy_ended - copy_started) * 1000,
+                    "control_dma_start_ms": (arm_ended - arm_started) * 1000,
+                    "completion_poll_ms": (poll_ended - poll_started) * 1000,
+                    "completion_check_ms": check_elapsed * 1000,
+                    "poll_sleep_ms": sleep_elapsed * 1000,
+                    "wait_output_sync_ms": (finish_ended - finish_started) * 1000,
+                    "resize_total_ms": (finish_ended - resize_started) * 1000,
+                    "completion_polls": polls + 1,
+                }
+                accounted = sum(top_level[name] for name in (
+                    "host_prepare_ms", "allocation_ms", "input_buffer_copy_ms",
+                    "control_dma_start_ms", "completion_poll_ms",
+                    "wait_output_sync_ms",
+                ))
+                top_level["resize_unattributed_ms"] = max(
+                    0, top_level["resize_total_ms"] - accounted)
+                timings.update(top_level)
+            return output
         except BaseException as error:
             # A timed-out RPC may still execute later, including allocating or
             # arming DMA. Retain the entire owner even if _armed is still false.

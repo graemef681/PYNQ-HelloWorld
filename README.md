@@ -111,6 +111,7 @@ condition sweeps, captured datasets and generated reports.
 |---|---|
 | `resizer_remote_cam.ipynb` | Live webcam input and FPGA output, displayed FPS and per-frame latency/throughput history. |
 | `resizer_characterization.ipynb` | Changing synthetic frames, classic/remote processing, RPC/buffer/MMIO measurements and saved run files. |
+| `resizer_results_analysis.ipynb` | Offline classic/remote comparisons and exploded timing-budget plots from saved runs. |
 | `resizer_resolution_sweep.ipynb` | Synthetic RGB payload scaling, reusable buffers, FPS, latency, tables and plots. |
 | `resizer_pipeline_profile.ipynb` | Camera capture, colour conversion, resize/DMA and JPEG stage timings. |
 | `resizer_rpc_study.ipynb` | Current RPC methods/counts and the proposed four-RPC DMA-driver projection. Remote mode only. |
@@ -119,7 +120,9 @@ condition sweeps, captured datasets and generated reports.
 
 For the repeatable command-line equivalent, use `scripts/run_characterization.py`.
 See [benchmarking](docs/benchmarking.md) for setup, parameters and result fields,
-and [data flow](docs/data-flow.md) for the DMA/RPC boundary.
+[data flow](docs/data-flow.md) for the DMA/RPC boundary, and the
+[timing model](docs/timing-model.md) for the exploded pipeline budget and its
+attribution limits.
 
 Recorded ZCU104 results in existing notebooks are historical examples, not
 measurements of the current board or network. Run the cells to regenerate them.

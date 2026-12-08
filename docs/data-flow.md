@@ -28,9 +28,9 @@ This is useful application throughput, not measured Ethernet traffic. Protocol
 headers, protobuf framing, TCP acknowledgements and retransmissions are outside
 that number.
 
-The RPC table records serialized protobuf request/response bytes. These include
-remote-buffer stream messages, but are still not packet captures or Ethernet
-wire-byte measurements.
+The RPC table records protobuf `ByteSize()` request/response estimates. These
+include remote-buffer stream messages, but are not serialization timings, packet
+captures or Ethernet wire-byte measurements.
 
 ## Current remote calls
 

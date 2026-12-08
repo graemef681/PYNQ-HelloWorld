@@ -16,7 +16,8 @@ sys.path.insert(0, str(REPO / "pynq_helloworld" / "notebooks"))
 
 def arguments():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--frames", type=int, default=50)
+    parser.add_argument("--frames", type=int, default=30,
+                        help="measured frames per resolution (minimum 30)")
     parser.add_argument("--warmup", type=int, default=5)
     parser.add_argument("--resolutions", default="160x120,320x240,640x480,1280x720,1920x1080")
     parser.add_argument("--poll-ms", type=float, default=10)
@@ -61,8 +62,9 @@ async def main():
         )
         summaries.append(summary)
         frames.extend(samples)
-        print(f"{width}x{height}: {summary['application_fps']:.2f} FPS, "
-              f"{summary['mean_latency_ms']:.2f} ms")
+        print(f"{width}x{height}: {summary['application_fps']:.2f} pipeline FPS, "
+              f"{summary['mean_pipeline_ms']:.2f} ms pipeline, "
+              f"{summary['mean_latency_ms']:.2f} ms resize")
 
     mmio = [
         benchmark_mmio_rpc_latency(overlay),
@@ -88,6 +90,12 @@ async def main():
         "frames": args.frames,
         "warmup": args.warmup,
         "poll_interval_ms": args.poll_ms,
+        "instrumentation_version": "pipeline-budget-v1",
+        "timing_clock": "time.perf_counter monotonic wall; time.process_time client CPU",
+        "unavailable_without_server_instrumentation": [
+            "grpc_codec_ms", "network_ms", "server_queue_ms",
+            "server_handler_ms", "server_c_backend_ms", "fpga_compute_ms",
+        ],
         "synthetic_data": "deterministic spatial RGB gradients changing each frame",
         "condition": args.condition,
         "configured_delay_ms": args.delay_ms,
