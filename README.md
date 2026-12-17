@@ -23,6 +23,8 @@ classic PYNQ with PYNQ.remote under the current network conditions.
    below; RFSoC4x2 binaries are not hosted in this repository. Place the pair
    together under `overlays/<board>/` in the workstation clone.
 
+Linux:
+
 ```sh
 git clone https://github.com/graemef681/PYNQ-HelloWorld.git
 cd PYNQ-HelloWorld
@@ -34,15 +36,30 @@ export PYNQ_HELLOWORLD_BOARD=RFSoC4x2  # or ZCU104
 jupyter lab
 ```
 
+Windows PowerShell:
+
+```powershell
+git clone https://github.com/graemef681/PYNQ-HelloWorld.git
+cd PYNQ-HelloWorld
+$env:PYNQ_REMOTE_SOURCE = "C:\path\to\PYNQ.remote\applications\PYNQ"
+.\scripts\setup_host.ps1
+.\.venv\Scripts\Activate.ps1
+$env:PYNQ_REMOTE_DEVICES = "<board-IP-or-hostname>"
+$env:PYNQ_HELLOWORLD_BOARD = "RFSoC4x2" # or ZCU104
+jupyter lab
+```
+
 `setup_host.sh` creates `.venv` with JupyterLab, webcam/plotting dependencies,
 and the **PYNQ-HelloWorld** kernel. On the development workstation its default
 PYNQ source is `/workspace/phd/PYNQ.remote-dev/applications/PYNQ`; set
 `PYNQ_REMOTE_SOURCE` elsewhere. Activate `.venv` again before later sessions.
 
 The first notebook cell calls `helloworld_config.configure()` before importing
-PYNQ and reports the mode, board and overlay. `PYNQ_REMOTE_DEVICES` selects remote
-execution; without it, a classic board is detected from its device tree.
-`PYNQ_HELLOWORLD_MODE=local|remote` can explicitly select a mode, and
+PYNQ and reports the mode, board and overlay. A populated `PYNQ_REMOTE_DEVICES`
+selects PYNQ.remote. Classic notebooks run on the board and must not execute the
+remote environment assignments; with the variable absent, the board is detected
+from its device tree. `PYNQ_HELLOWORLD_MODE=local|remote` is an optional advanced
+override and is not used by the normal notebooks. The
 `PYNQ_HELLOWORLD_OVERLAY=/absolute/path/resizer.bit` selects an explicit overlay.
 Restart the kernel when changing targets. See [overlay deployment](overlays/README.md)
 for the host-versus-board file locations.

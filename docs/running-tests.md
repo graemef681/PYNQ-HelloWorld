@@ -8,14 +8,26 @@ Run Classic and PYNQ.remote sequentially because both control the same FPGA.
 Use the same overlay hash, prepared dataset manifest, resolutions, frame count,
 warmup and polling interval. Every measured image test uses at least 30 frames.
 
-## Workstation and PYNQ.remote
+## Execution selection
+
+The normal flow has no application mode switch. `PYNQ_REMOTE_DEVICES` must be
+set before importing `pynq`: when it contains a target address, PYNQ.remote is
+used. Classic PYNQ runs on the board and must not execute that assignment. Its
+absence lets the local device tree select the board. Restart the kernel after
+changing environment variables or targets.
+
+Classic PYNQ always runs on the board's Linux image. The PYNQ.remote client,
+dataset preparation, result analysis and JupyterLab can run on a Linux or
+Windows host. Use `pathlib`/repository-relative paths in notebooks rather than
+hard-coded slash-separated paths.
+
+## Linux workstation and PYNQ.remote
 
 ```bash
 cd /workspace/phd/PYNQ-HelloWorld
 source .venv/bin/activate
 export PYNQ_REMOTE_DEVICES=192.168.2.197
 export PYNQ_HELLOWORLD_BOARD=RFSoC4x2
-export PYNQ_HELLOWORLD_MODE=remote
 ```
 
 Restart the Python kernel before any notebook overlay load. Reboot the board
@@ -47,6 +59,37 @@ python scripts/run_network_campaign.py --apply-netem --interface <interface> \
 
 The campaign removes its qdisc in a `finally` block. Verify `tc -s qdisc` before
 and after the run, and do not shape an interface used for unrelated access.
+Linux `tc netem` is not available natively on Windows. For Windows-host network
+experiments, apply impairment on a Linux bridge/router or another external
+network emulator and run the campaign without `--apply-netem`, recording the
+external settings in the result metadata.
+
+## Windows workstation and PYNQ.remote
+
+Run the same Python scripts from PowerShell. Create and activate the environment:
+
+```powershell
+cd C:\path\to\PYNQ-HelloWorld
+$env:PYNQ_REMOTE_SOURCE = "C:\path\to\PYNQ.remote\applications\PYNQ"
+.\scripts\setup_host.ps1
+.\.venv\Scripts\Activate.ps1
+$env:PYNQ_REMOTE_DEVICES = "192.168.2.197"
+$env:PYNQ_HELLOWORLD_BOARD = "RFSoC4x2"
+```
+
+Then use the same platform-neutral Python commands, for example:
+
+```powershell
+python scripts\run_overlay_benchmark.py --frames 30 --warmup 3 --cache-state cold-after-reboot
+python scripts\run_mmio_benchmark.py
+python scripts\run_characterization.py --frames 30 --warmup 5 --condition baseline
+python scripts\run_image_dataset.py datasets\prepared --frames 30 --warmup 5
+jupyter lab
+```
+
+The MMIO benchmark selects the correct Windows or Unix `ping` arguments.
+Overlay, MMIO, synthetic/image campaigns and analysis are host-portable. Only
+the included automatic network impairment uses Linux-specific `tc netem`.
 
 ## Prepared image data
 
@@ -72,7 +115,6 @@ On the board, activate the native PYNQ environment and stop the remote service:
 cd /home/xilinx/PYNQ-HelloWorld
 source /usr/local/share/pynq-venv/bin/activate
 unset PYNQ_REMOTE_DEVICES
-export PYNQ_HELLOWORLD_MODE=local
 export PYNQ_HELLOWORLD_BOARD=RFSoC4x2
 sudo systemctl stop pynq-remote
 ```

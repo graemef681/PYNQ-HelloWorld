@@ -54,12 +54,16 @@ def summarize(samples):
 
 
 def ping_samples(host, count=30):
+    if platform.system() == "Windows":
+        command = ["ping", "-n", str(count), host]
+    else:
+        command = ["ping", "-n", "-c", str(count), "-i", "0.1", host]
     result = subprocess.run(
-        ["ping", "-n", "-c", str(count), "-i", "0.1", host],
+        command,
         text=True, capture_output=True, check=False)
     return [
         {"operation": "icmp_ping_rtt", "sample": index, "latency_us": float(value) * 1000}
-        for index, value in enumerate(re.findall(r"time=([0-9.]+) ms", result.stdout))
+        for index, value in enumerate(re.findall(r"time[=<]([0-9.]+)\s*ms", result.stdout))
     ]
 
 
