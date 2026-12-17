@@ -23,7 +23,9 @@ payloads and must be labelled separately.
 
 ## Runtime setup
 
-On the workstation, use the normal PYNQ.remote environment:
+Create the workstation environment once with `scripts/setup_host.sh` on Linux
+or `scripts/setup_host.ps1` on Windows, following [host setup](host-setup.md).
+Then activate the normal PYNQ.remote environment:
 
 ```sh
 source .venv/bin/activate

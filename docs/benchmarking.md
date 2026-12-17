@@ -14,6 +14,10 @@ client-only RPC attribution.
 
 ## Repeatable baseline
 
+Create the workstation environment once with the appropriate
+`scripts/setup_host` script as described in [host setup](host-setup.md). For
+Classic PYNQ, run `scripts/setup_classic_board.sh` once on the board.
+
 Use the same overlay, resolutions, frame count, warm-up and polling interval.
 Run one client at a time. From either the workstation virtual environment or a
 classic PYNQ terminal in the repository:
@@ -25,7 +29,7 @@ classic PYNQ terminal in the repository:
 On a classic PYNQ 4.0 image, first run
 `source /usr/local/share/pynq-venv/bin/activate`. Overlay loading requires root,
 so invoke the command as `sudo -E env PATH="$PATH" ./scripts/run_characterization.py ...`.
-On the workstation, activate the repository `.venv` instead.
+On the workstation, activate the repository `.venv` created by the setup script.
 
 For remote mode, set `PYNQ_REMOTE_DEVICES` and `PYNQ_HELLOWORLD_BOARD` before
 running. Classic mode is detected from the board device tree when

@@ -56,6 +56,8 @@ campaign commands. Use the focused guides:
 
 - [Complete test procedure](docs/running-tests.md) — Linux/Windows remote hosts,
   Classic PYNQ, overlay/MMIO/application/network campaigns and analysis.
+- [Host setup](docs/host-setup.md) — create the Linux or Windows environment,
+  install PYNQ.remote and register the Jupyter kernel.
 - [Image datasets](docs/image-datasets.md) — public or replaceable images,
   multi-resolution preparation, manifests and hashes.
 - [Benchmark methodology](docs/benchmarking.md) — timed boundaries, output files

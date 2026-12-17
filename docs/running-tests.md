@@ -23,8 +23,13 @@ hard-coded slash-separated paths.
 
 ## Linux workstation and PYNQ.remote
 
+On the first run, create the environment with `setup_host.sh`. See
+[host setup](host-setup.md) for what it installs.
+
 ```bash
 cd /path/to/PYNQ-HelloWorld
+export PYNQ_REMOTE_SOURCE=/path/to/PYNQ.remote/applications/PYNQ
+./scripts/setup_host.sh
 source .venv/bin/activate
 export PYNQ_REMOTE_DEVICES=<board-address>
 export PYNQ_HELLOWORLD_BOARD=RFSoC4x2
@@ -109,11 +114,14 @@ and image hashes.
 
 ## Classic PYNQ
 
-On the board, activate the native PYNQ environment and stop the remote service:
+On the first run, register the repository kernel with
+`scripts/setup_classic_board.sh`. Then activate the native PYNQ environment and
+stop the remote service:
 
 ```bash
 cd ~/PYNQ-HelloWorld
 source /usr/local/share/pynq-venv/bin/activate
+./scripts/setup_classic_board.sh
 unset PYNQ_REMOTE_DEVICES
 export PYNQ_HELLOWORLD_BOARD=RFSoC4x2
 sudo systemctl stop pynq-remote

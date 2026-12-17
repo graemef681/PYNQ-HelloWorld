@@ -11,6 +11,8 @@ established and larger than CIFAR-10 thumbnails. Download it from the
 [official Stanford page](https://cs.stanford.edu/~acoates/stl10/), export a
 deterministic split into a source directory, and record the dataset citation.
 The benchmark does not require STL-10: any replaceable image directory works.
+Before running the preparation command, create and activate the repository
+environment using the Linux or Windows instructions in [host setup](host-setup.md).
 
 ```bash
 python scripts/prepare_image_dataset.py datasets/source datasets/prepared \
