@@ -6,16 +6,13 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-import io
 import json
 from pathlib import Path
 import statistics
 import time
 
-import cv2
 import numpy as np
 from IPython.display import HTML
-from PIL import Image
 
 from remote_ui import FixedFrameResizer
 
@@ -106,66 +103,6 @@ async def benchmark_resolutions(
         finally:
             await engine.close()
     return results
-
-
-async def benchmark_webcam_stages(
-    overlay,
-    width=640,
-    height=480,
-    camera_index=0,
-    frames=45,
-    warmup=5,
-    timeout=20,
-):
-    """Time capture, colour conversion, FPGA/RPC and two display JPEGs."""
-    if frames < 30:
-        raise ValueError("frames is the measured-frame count and must be at least 30")
-    camera = cv2.VideoCapture(camera_index, cv2.CAP_V4L2)
-    if not camera.isOpened():
-        raise RuntimeError(f"Cannot open /dev/video{camera_index}")
-    camera.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-    camera.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-    camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    engine = FixedFrameResizer(overlay, width, height, timeout=timeout)
-    samples = {name: [] for name in ("capture", "convert", "dma_rpc", "jpeg", "total")}
-    try:
-        for _ in range(frames + warmup):
-            t0 = time.perf_counter()
-            ok, bgr = camera.read()
-            t1 = time.perf_counter()
-            if not ok or bgr is None:
-                raise RuntimeError("USB camera capture failed")
-            bgr = cv2.resize(bgr, (width, height), interpolation=cv2.INTER_AREA)
-            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            t2 = time.perf_counter()
-            output = await engine.resize(rgb)
-            t3 = time.perf_counter()
-            for array in (rgb, output):
-                stream = io.BytesIO()
-                Image.fromarray(array).save(stream, format="JPEG", quality=85)
-            t4 = time.perf_counter()
-            for name, value in (
-                ("capture", t1 - t0),
-                ("convert", t2 - t1),
-                ("dma_rpc", t3 - t2),
-                ("jpeg", t4 - t3),
-                ("total", t4 - t0),
-            ):
-                samples[name].append(value)
-    finally:
-        camera.release()
-        await engine.close()
-    rows = []
-    for name, values in samples.items():
-        mean, median, p95 = _summary(values[warmup:])
-        rows.append({
-            "stage": name,
-            "mean_ms": mean * 1000,
-            "median_ms": median * 1000,
-            "p95_ms": p95 * 1000,
-        })
-    rows[-1]["unpaced_fps"] = 1 / statistics.mean(samples["total"][warmup:])
-    return rows
 
 
 @contextmanager

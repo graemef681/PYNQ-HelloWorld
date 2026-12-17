@@ -1,9 +1,9 @@
 # PYNQ-HelloWorld
 
-A USB webcam and synthetic RGB image-resizing demo for **PYNQ.remote** on
-**ZCU104** and **RFSoC4x2**. A workstation sends fixed-size RGB frames to the
-board's FPGA and displays the half-size result in Jupyter. Start/Stop controls
-provide a sequential live view; there is no image-upload mode.
+A dataset-driven RGB image-resizing example for **PYNQ.remote** and Classic PYNQ
+on **ZCU104** and **RFSoC4x2**. Formal tests use synthetic or prepared images.
+One separate notebook provides a USB webcam demonstration with Start/Stop
+controls and no image-upload mode.
 
 The primary workflow assumes a PYNQ.remote image on the board. Clearly labelled
 classic PYNQ instructions below run the same notebooks locally using the board
@@ -109,19 +109,18 @@ condition sweeps, captured datasets and generated reports.
 
 | Notebook | Purpose |
 |---|---|
-| `resizer_remote_cam.ipynb` | Live webcam input and FPGA output, displayed FPS and per-frame latency/throughput history. |
+| `resizer_remote_cam.ipynb` | The single Classic/remote USB webcam demonstration; setup and hardware instructions are inside it. |
 | `resizer_characterization.ipynb` | Changing synthetic frames, classic/remote processing, RPC/buffer/MMIO measurements and saved run files. |
 | `resizer_image_dataset.ipynb` | Matching real images at several sizes, payload scaling, stage timing and saved datasets. |
 | `resizer_results_analysis.ipynb` | Offline classic/remote comparisons and exploded timing-budget plots from saved runs. |
 | `resizer_paper_results.ipynb` | Reviewer-aligned overlay, MMIO, application and network figures from raw result directories. |
 | `resizer_resolution_sweep.ipynb` | Synthetic RGB payload scaling, reusable buffers, FPS, latency, tables and plots. |
-| `resizer_pipeline_profile.ipynb` | Camera capture, colour conversion, resize/DMA and JPEG stage timings. |
 | `resizer_rpc_study.ipynb` | Current RPC methods/counts and the proposed four-RPC DMA-driver projection. Remote mode only. |
 | `resizer_network_conditions.ipynb` | Per-frame and summary measurements labelled with network conditions. Remote mode only. |
-| `resizer_benchmark.ipynb` | Combined resolution, pipeline and RPC experiments. |
 
 For the repeatable command-line equivalent, use `scripts/run_characterization.py`.
 See [benchmarking](docs/benchmarking.md) for setup, parameters and result fields,
+[running tests](docs/running-tests.md) for the complete Classic/remote campaign,
 [data flow](docs/data-flow.md) for the DMA/RPC boundary, and the
 [timing model](docs/timing-model.md) for the exploded pipeline budget and its
 attribution limits.
@@ -143,12 +142,10 @@ allocation and overlay download are setup costs and should be reported
 separately from steady-state frame processing.
 
 ```text
-synthetic: changing RGB frame ────────────────────────────┐
-webcam:    capture → BGR-to-RGB conversion/normalisation ──┤
-                                                        ↓
-                    RGB input → DMA/FPGA resize → RGB output
-                                                        ↓
-webcam display:                              JPEG → widget → browser
+synthetic: deterministic changing RGB ──────────────┐
+prepared:  preloaded, manifest-hashed RGB images ───┤
+                                                   ↓
+               RGB input → DMA/FPGA resize → RGB output
 ```
 
 The remote path additionally transports input/output buffer data and control
@@ -158,9 +155,8 @@ timings can overlap or include serialization and transport; their sum is not a
 direct measure of FPGA execution time. Raw RGB payload throughput is useful
 application data divided by elapsed time, not Ethernet wire throughput.
 
-Synthetic results isolate the processing boundary from camera capture and
-display work. Webcam results describe the complete application and therefore
-have a lower displayed FPS. Compare classic and remote on the same board for
+Synthetic and prepared-image results isolate the processing boundary from
+camera and display work. Compare Classic and remote on the same board for
 architectural conclusions; comparing ZCU104 with RFSoC4x2 also changes hardware.
 
 ### Results and later network campaigns
@@ -181,33 +177,6 @@ baseline means the current network without deliberately added impairment, not
 zero latency or zero loss. Application/RPC failures are not packet-loss
 measurements; TCP retransmissions may hide loss while increasing frame latency.
 
-## USB webcam — classic and remote
-
-A compatible USB UVC webcam can plug directly into a supported board's USB host
-port and run this demo using classic PYNQ. Confirm the camera enumerates before
-opening the notebook:
-
-```sh
-lsusb
-ls -l /dev/video*
-```
-
-OpenCV captures on the machine running the notebook kernel. With classic PYNQ,
-attach the webcam to the board. With the default workstation PYNQ.remote
-workflow, attach it to the workstation. A camera attached to the board is not
-automatically forwarded to a remote workstation kernel. The browser may be on
-a third machine without changing where capture occurs.
-
-1. Run the setup/UI cells and click **Snapshot** to test one frame.
-2. Check colours and the initial 640×480 input / 320×240 output dimensions.
-3. Click **Start** for repeated capture → resize → display.
-4. Click **Stop** to finish the current frame and pause; Start reuses the buffers.
-5. Run `await ui.close()` before replacing the UI or changing dimensions.
-
-The `fps` setting caps updates; it does not guarantee a video rate. Displayed
-FPS includes capture, RGB conversion, JPEG encoding and notebook updates in
-addition to the processing boundary. Synthetic testing needs no webcam.
-
 ## DMA lifecycle and debugging
 
 The implementation uses single-shot accelerator starts (`0x01`), fixed
@@ -220,8 +189,7 @@ Errors and deadlines stop the loop and show a traceback. After an uncertain
 DMA/RPC failure, allocations remain retained and retry is blocked. **Stop/reset
 the board before restarting the kernel and reloading the overlay.** A kernel
 restart alone does not establish that DMA stopped. Do not manually free active
-buffers or clear the fault latch. Reconnect the webcam and restart the kernel
-after a camera timeout.
+buffers or clear the fault latch.
 
 Input dimensions must be even and within 3840×2160; output is half-size and its
 RGB byte count must be divisible by four. DMA buffers must lie in the lower

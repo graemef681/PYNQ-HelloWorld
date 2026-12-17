@@ -62,16 +62,6 @@ failure: gRPC uses TCP, so loss commonly appears as retransmission latency and
 jitter. Later automation should save the active qdisc configuration alongside
 each run and shape one direction at a time before testing both directions.
 
-## Webcam comparison
-
-Classic PYNQ can use a USB UVC webcam when it appears as `/dev/videoN` and
-OpenCV can open it. In classic mode capture, colour conversion and DMA all run
-on the board. In remote mode the webcam is attached to the workstation running
-the notebook kernel; raw RGB crosses the network to the board and resized RGB
-returns. Use the synthetic benchmark for controlled architecture comparisons,
-then use the webcam profile to quantify capture, conversion, JPEG and notebook
-update overhead separately.
-
 ## Matching real-image payloads
 
 Prepare the same source images at several fixed sizes with

@@ -60,11 +60,10 @@ Accelerator configuration/start and bulk buffer movement still have to be
 accounted for. Therefore the notebook keeps the four-RPC result as a projection
 until that driver is measured directly.
 
-## Synthetic versus webcam
+## Synthetic versus prepared images
 
 The synthetic path creates deterministic spatial RGB gradients outside the
-transfer timer. It removes camera, colour conversion, JPEG and browser effects.
-The webcam path adds capture, resize-to-requested-shape, BGR→RGB conversion,
-the same FPGA transfer boundary, JPEG encoding and notebook widget updates.
-Browser paint time is not acknowledged by the Python kernel, so the displayed
-rate is best described as notebook update FPS.
+transfer timer. The prepared-image path preloads matching RGB arrays at each
+resolution and retains file read/decode costs separately. Both use the same
+FPGA transfer boundary, so payload scaling is not obscured by camera, JPEG or
+browser effects.

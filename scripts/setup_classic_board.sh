@@ -28,5 +28,4 @@ The ZCU104 pair is provided; build the RFSoC4x2 pair with Vivado 2025.2.
 
 Then open pynq_helloworld/notebooks/resizer_resolution_sweep.ipynb using the
 board's Jupyter server. The notebooks auto-detect local RFSoC4x2 execution.
-The live webcam notebook requires a webcam connected to this board.
 EOF
