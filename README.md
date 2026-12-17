@@ -28,8 +28,8 @@ analysis. Classic PYNQ runs in the board image's native Linux environment.
 - **RFSoC4x2:** build the overlay locally with Vivado 2025.2; generated binaries
   are not hosted in this repository.
 
-Place a matching pair under `overlays/<board>/`, or set
-`PYNQ_HELLOWORLD_OVERLAY` to the `.bit` file. See
+Place a matching `resizer.bit`/`resizer.hwh` pair under `overlays/<board>/` or
+`boards/<board>/`, or set `PYNQ_HELLOWORLD_OVERLAY` to the `.bit` file. See
 [overlay deployment](overlays/README.md), the
 [RFSoC4x2 build files](boards/RFSoC4x2/resizer/), and the
 [exported resize IP instructions](boards/ip/README.md).

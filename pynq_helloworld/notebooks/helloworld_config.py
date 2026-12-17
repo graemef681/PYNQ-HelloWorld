@@ -93,6 +93,7 @@ def configure():
     explicit_overlay = os.getenv("PYNQ_HELLOWORLD_OVERLAY")
     candidates = [Path(explicit_overlay).expanduser()] if explicit_overlay else [
         repo / "overlays" / board / "resizer.bit",
+        repo / "boards" / board / "resizer.bit",
         repo / "boards" / board / "resizer" / "resizer.bit",
     ]
     overlay = next((path.resolve() for path in candidates if path.is_file()), None)

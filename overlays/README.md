@@ -12,6 +12,15 @@ overlays/RFSoC4x2/resizer.bit
 overlays/RFSoC4x2/resizer.hwh
 ```
 
+For a manually copied board pair, this layout is also accepted:
+
+```text
+boards/ZCU104/resizer.bit
+boards/ZCU104/resizer.hwh
+boards/RFSoC4x2/resizer.bit
+boards/RFSoC4x2/resizer.hwh
+```
+
 For the default PYNQ.remote workflow, put the pair in the **workstation clone**.
 PYNQ.remote uploads/programs the overlay when the notebook loads it. The board
 must run a reachable PYNQ.remote server on TCP 7967.
@@ -27,7 +36,8 @@ Substitute the board address and `ZCU104` for that target. Classic PYNQ with
 PYNQ.remote binaries installed follows either placement rule depending on
 whether the notebook kernel runs locally or on the workstation.
 
-The notebooks prefer the deployed pair under `overlays/<board>/` and fall back
-to `boards/<board>/resizer/`. `PYNQ_HELLOWORLD_OVERLAY` selects an explicit `.bit`
-path, with the matching `.hwh` alongside it. Use the same overlay identity when
-comparing classic and remote execution on one board.
+The notebooks search `overlays/<board>/`, then `boards/<board>/`, then the Vivado
+build directory `boards/<board>/resizer/`. Both files must be named
+`resizer.bit` and `resizer.hwh`. `PYNQ_HELLOWORLD_OVERLAY` selects any explicit
+`.bit` path, with an identically named `.hwh` alongside it. Use the same overlay
+identity when comparing Classic and remote execution on one board.
