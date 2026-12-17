@@ -79,6 +79,8 @@ async def main():
         ["git", "rev-parse", "HEAD"], cwd=REPO, text=True,
         capture_output=True, check=False).stdout.strip()
     metadata = {
+        "experiment": "resizer_pipeline",
+        "review_comments": ["1.3", "2.1", "2.2", "3.2", "3.4", "4.4", "4.9"],
         "board": config.board,
         "mode": config.mode,
         "remote_device": config.remote_device or "",
