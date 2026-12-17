@@ -36,12 +36,47 @@ export PYNQ_HELLOWORLD_BOARD=RFSoC4x2
 ```
 
 Restart the Python kernel before any notebook overlay load. Reboot the board
-before the repeated overlay test; its runner starts a fresh Python process for
-every normal `Overlay(path)` call.
+before Test 1; its runner starts a fresh Python process for every normal
+`Overlay(path)` call.
+
+### Test 1: repeated overlay loading
 
 ```bash
 python scripts/run_overlay_benchmark.py --frames 30 --warmup 3 \
     --cache-state cold-after-reboot
+```
+
+### Test 2: MMIO and polling
+
+```bash
+python scripts/run_mmio_benchmark.py
+```
+
+### Test 3: changing synthetic images
+
+```bash
+python scripts/run_characterization.py --frames 30 --warmup 5 \
+    --resolutions 160x120,320x240,640x480,1280x720,1920x1080 \
+    --condition baseline
+```
+
+### Test 4: prepared real images
+
+Prepare `datasets/prepared` as described below before running this test.
+
+```bash
+python scripts/run_image_dataset.py datasets/prepared --frames 30 --warmup 5 \
+    --resolutions 160x120,320x240,640x480,1280x720,1920x1080
+```
+
+### Run all baseline tests
+
+Reboot the target first and ensure `datasets/prepared` exists. This stops at the
+first failure while preserving results already written by completed tests.
+
+```bash
+set -e
+python scripts/run_overlay_benchmark.py --frames 30 --warmup 3 --cache-state cold-after-reboot
 python scripts/run_mmio_benchmark.py
 python scripts/run_characterization.py --frames 30 --warmup 5 \
     --resolutions 160x120,320x240,640x480,1280x720,1920x1080 \
@@ -82,14 +117,19 @@ $env:PYNQ_REMOTE_DEVICES = "<board-address>"
 $env:PYNQ_HELLOWORLD_BOARD = "RFSoC4x2"
 ```
 
-Then use the same platform-neutral Python commands, for example:
+Then run any individual test above with Windows path separators. To run all
+baseline tests, reboot the target first, ensure `datasets\prepared` exists, and
+use:
 
 ```powershell
+$ErrorActionPreference = "Stop"
 python scripts\run_overlay_benchmark.py --frames 30 --warmup 3 --cache-state cold-after-reboot
 python scripts\run_mmio_benchmark.py
-python scripts\run_characterization.py --frames 30 --warmup 5 --condition baseline
-python scripts\run_image_dataset.py datasets\prepared --frames 30 --warmup 5
-jupyter lab
+python scripts\run_characterization.py --frames 30 --warmup 5 `
+    --resolutions 160x120,320x240,640x480,1280x720,1920x1080 `
+    --condition baseline
+python scripts\run_image_dataset.py datasets\prepared --frames 30 --warmup 5 `
+    --resolutions 160x120,320x240,640x480,1280x720,1920x1080
 ```
 
 The MMIO benchmark selects the correct Windows or Unix `ping` arguments.

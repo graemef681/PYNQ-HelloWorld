@@ -37,7 +37,19 @@ PYNQ.remote binaries installed follows either placement rule depending on
 whether the notebook kernel runs locally or on the workstation.
 
 The notebooks search `overlays/<board>/`, then `boards/<board>/`, then the Vivado
-build directory `boards/<board>/resizer/`. Both files must be named
-`resizer.bit` and `resizer.hwh`. `PYNQ_HELLOWORLD_OVERLAY` selects any explicit
-`.bit` path, with an identically named `.hwh` alongside it. Use the same overlay
+build directory `boards/<board>/resizer/`. The files must be named
+`resizer.bit` and `resizer.hwh`. Directory names are case-sensitive on Linux:
+use `RFSoC4x2`, not `RFSoCrx2`. `PYNQ_HELLOWORLD_OVERLAY` can select an explicit
+`.bit` path, with the matching `.hwh` basename alongside it. Use the same overlay
 identity when comparing Classic and remote execution on one board.
+
+For the RFSoC4x2 build-directory layout, verify the exact case and names:
+
+```bash
+ls -l boards/RFSoC4x2/resizer/resizer.bit \
+      boards/RFSoC4x2/resizer/resizer.hwh
+```
+
+If an error lists only one older search location, update that clone before
+retrying. Overlay-search changes are Python source changes and are not added to
+an existing clone merely by copying the bitstream files.

@@ -91,16 +91,19 @@ def configure():
     if board not in ("ZCU104", "RFSoC4x2"):
         raise ValueError(f"Unsupported board {board}; use ZCU104 or RFSoC4x2")
     explicit_overlay = os.getenv("PYNQ_HELLOWORLD_OVERLAY")
-    candidates = [Path(explicit_overlay).expanduser()] if explicit_overlay else [
-        repo / "overlays" / board / "resizer.bit",
-        repo / "boards" / board / "resizer.bit",
-        repo / "boards" / board / "resizer" / "resizer.bit",
+    directories = [
+        repo / "overlays" / board,
+        repo / "boards" / board,
+        repo / "boards" / board / "resizer",
     ]
+    candidates = ([Path(explicit_overlay).expanduser()] if explicit_overlay else
+                  [directory / "resizer.bit" for directory in directories])
     overlay = next((path.resolve() for path in candidates if path.is_file()), None)
     if overlay is None:
         searched = "\n".join(f"  - {path}" for path in candidates)
         raise FileNotFoundError(
-            f"No resizer bitstream for {board}. Set PYNQ_HELLOWORLD_OVERLAY or copy the overlay to:\n{searched}"
+            f"No resizer bitstream for {board}. Set "
+            f"PYNQ_HELLOWORLD_OVERLAY or copy the pair to:\n{searched}"
         )
     hwh = overlay.with_suffix(".hwh")
     if not hwh.is_file():
