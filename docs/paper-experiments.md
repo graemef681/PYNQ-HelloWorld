@@ -39,6 +39,9 @@ sudo -E env -u PYNQ_REMOTE_DEVICES PATH="$PATH" PYNQ_HELLOWORLD_MODE=local COMMA
 ```
 
 Stop `pynq-remote.service` while Classic PYNQ owns the FPGA, then restart it.
+For the overlay-loading comparison, power-cycle the board between the complete
+remote and Classic campaigns. A fresh Python process clears host interpreter
+state but does not clear target XRT/FPGA-manager state left by the other mode.
 
 ## Overlay loading: comments 1.2 and 4.7
 
