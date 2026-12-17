@@ -14,7 +14,8 @@ sequentially because they control the same FPGA.
 | 2.1-2.2, 3.4 | End-to-end changing-image resize, FPS, latency and exploded host/DMA/RPC budget | `run_characterization.py`, `resizer_characterization.ipynb` |
 | 3.2 | Counts, versions, overlay hash, raw rows, warmup and network metadata | every result directory |
 | 4.9 | Repeated application FPS/latency under the paper's delay, jitter, loss and rate points | `run_network_campaign.py` |
-| 4.1 (later) | Fixed image dataset, FPGA resize and one identical host classifier | reserved extension of the resizer pipeline |
+| 4.1 (first stage) | Matching fixed image sets, FPGA resize and payload scaling | `prepare_image_dataset.py`, `run_image_dataset.py`, `resizer_image_dataset.ipynb` |
+| 4.1 (later) | One identical host classifier applied to resized images | reserved extension of the image pipeline |
 
 The new application results do not replace the paper's generic ZCU104 gRPC
 streaming experiment. They are an RFSoC4x2 application case study with RGB

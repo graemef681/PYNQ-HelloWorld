@@ -111,6 +111,7 @@ condition sweeps, captured datasets and generated reports.
 |---|---|
 | `resizer_remote_cam.ipynb` | Live webcam input and FPGA output, displayed FPS and per-frame latency/throughput history. |
 | `resizer_characterization.ipynb` | Changing synthetic frames, classic/remote processing, RPC/buffer/MMIO measurements and saved run files. |
+| `resizer_image_dataset.ipynb` | Matching real images at several sizes, payload scaling, stage timing and saved datasets. |
 | `resizer_results_analysis.ipynb` | Offline classic/remote comparisons and exploded timing-budget plots from saved runs. |
 | `resizer_paper_results.ipynb` | Reviewer-aligned overlay, MMIO, application and network figures from raw result directories. |
 | `resizer_resolution_sweep.ipynb` | Synthetic RGB payload scaling, reusable buffers, FPS, latency, tables and plots. |

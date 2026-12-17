@@ -71,3 +71,14 @@ the notebook kernel; raw RGB crosses the network to the board and resized RGB
 returns. Use the synthetic benchmark for controlled architecture comparisons,
 then use the webcam profile to quantify capture, conversion, JPEG and notebook
 update overhead separately.
+
+## Matching real-image payloads
+
+Prepare the same source images at several fixed sizes with
+`scripts/prepare_image_dataset.py`, then run `scripts/run_image_dataset.py` or
+`resizer_image_dataset.ipynb`. Images are decoded and preloaded before measured
+frames, so disk and PNG decoding do not obscure DMA and runtime scaling. Their
+one-time read/decode costs are retained in `dataset.csv`; `frames.csv` contains
+the same exploded resize timings as the synthetic experiment. See
+[image datasets](image-datasets.md) for preparation, manifests and replacement
+dataset guidance.

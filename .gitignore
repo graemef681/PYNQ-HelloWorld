@@ -63,3 +63,9 @@ boards/ip/vitis_hls.log
 # Generated characterization runs (keep results/README.md)
 ######################
 results/*/
+
+# Prepared image payloads (keep manifests/metadata, not generated PNGs)
+######################
+datasets/*/images/
+datasets/*/*/images/
+datasets/*.tar*

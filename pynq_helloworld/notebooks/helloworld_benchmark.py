@@ -351,7 +351,7 @@ def benchmark_mmio_write_latency(overlay, samples=100, warmup=10):
     }
 
 
-def save_run(results_dir, metadata, summaries, frames=(), rpcs=(), mmio=()):
+def save_run(results_dir, metadata, summaries, frames=(), rpcs=(), mmio=(), dataset=()):
     """Save one readable benchmark run as JSON metadata and small CSV tables."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_id = metadata.get("run_id") or f"{stamp}_{metadata['board']}_{metadata['mode']}"
@@ -373,6 +373,7 @@ def save_run(results_dir, metadata, summaries, frames=(), rpcs=(), mmio=()):
     write_csv("frames.csv", frames)
     write_csv("rpcs.csv", rpcs)
     write_csv("mmio.csv", mmio)
+    write_csv("dataset.csv", dataset)
     return path
 
 
@@ -534,6 +535,83 @@ async def benchmark_network_condition(
         values = [row.get(name, 0) for row in successful]
         summary[f"mean_{name}"] = statistics.mean(values) if values else float("nan")
     return summary, frame_rows
+
+
+async def benchmark_image_frames(
+    overlay, images, width, height, frames=30, warmup=5,
+    timeout=20, poll_interval=0.01, progress=print,
+):
+    """Benchmark preloaded RGB images while retaining normal stage timings."""
+    if frames < 30:
+        raise ValueError("frames is the measured-frame count and must be at least 30")
+    if not images:
+        raise ValueError("No images were supplied")
+    expected = (height, width, 3)
+    for name, image in images:
+        if image.shape != expected or image.dtype != np.uint8:
+            raise ValueError(f"{name} is not uint8 RGB shape {expected}")
+
+    engine = FixedFrameResizer(
+        overlay, width, height, timeout=timeout, poll_interval=poll_interval)
+    payload_bytes = width * height * 3 + (width // 2) * (height // 2) * 3
+    rows = []
+    try:
+        for index in range(frames + warmup):
+            started = time.perf_counter()
+            cpu_started = time.process_time()
+            name, image = images[index % len(images)]
+            selected = time.perf_counter()
+            stages = {}
+            await engine.resize(image, timings=stages)
+            completed = time.perf_counter()
+            if index >= warmup:
+                pipeline_ms = (completed - started) * 1000
+                resize_ms = (completed - selected) * 1000
+                rows.append({
+                    "width": width, "height": height,
+                    "frame": index - warmup, "image": name,
+                    "image_index": index % len(images),
+                    "source_select_ms": (selected - started) * 1000,
+                    **stages,
+                    "latency_ms": resize_ms,
+                    "pipeline_latency_ms": pipeline_ms,
+                    "pipeline_unattributed_ms": max(0, pipeline_ms - resize_ms),
+                    "client_process_cpu_ms": (time.process_time() - cpu_started) * 1000,
+                    "success": True, "error": "",
+                    "payload_kib": payload_bytes / 1024,
+                    "instant_payload_mbps": payload_bytes * 8 / max(completed - selected, 1e-9) / 1_000_000,
+                })
+            if progress and index >= warmup and len(rows) % 50 == 0:
+                progress(f"{width}x{height}: {len(rows)}/{frames} frames")
+    finally:
+        await engine.close()
+
+    pipeline = [row["pipeline_latency_ms"] for row in rows]
+    latency = [row["latency_ms"] for row in rows]
+    summary = {
+        "width": width, "height": height, "images": len(images),
+        "frames": len(rows),
+        "input_kib": width * height * 3 / 1024,
+        "output_kib": (width // 2) * (height // 2) * 3 / 1024,
+        "payload_kib": payload_bytes / 1024,
+        "application_fps": 1000 / statistics.mean(pipeline),
+        "mean_pipeline_ms": statistics.mean(pipeline),
+        "mean_latency_ms": statistics.mean(latency),
+        "median_latency_ms": statistics.median(latency),
+        "p95_latency_ms": _summary(latency)[2],
+        "payload_throughput_mbps": payload_bytes * 8 / (statistics.mean(latency) / 1000) / 1_000_000,
+    }
+    for name in (
+        "source_select_ms", "host_prepare_ms", "allocation_ms",
+        "input_buffer_copy_ms", "control_dma_start_ms", "completion_poll_ms",
+        "completion_check_ms", "poll_sleep_ms", "wait_output_sync_ms",
+        "accelerator_check_ms", "dimension_config_ms", "recv_transfer_ms",
+        "send_transfer_ms", "accelerator_start_ms", "send_wait_ms",
+        "recv_wait_ms", "output_copy_ms", "resize_unattributed_ms",
+        "pipeline_unattributed_ms", "client_process_cpu_ms",
+    ):
+        summary[f"mean_{name}"] = statistics.mean(row.get(name, 0) for row in rows)
+    return summary, rows
 
 
 def html_table(rows, digits=2):
