@@ -24,9 +24,9 @@ hard-coded slash-separated paths.
 ## Linux workstation and PYNQ.remote
 
 ```bash
-cd /workspace/phd/PYNQ-HelloWorld
+cd /path/to/PYNQ-HelloWorld
 source .venv/bin/activate
-export PYNQ_REMOTE_DEVICES=192.168.2.197
+export PYNQ_REMOTE_DEVICES=<board-address>
 export PYNQ_HELLOWORLD_BOARD=RFSoC4x2
 ```
 
@@ -73,7 +73,7 @@ cd C:\path\to\PYNQ-HelloWorld
 $env:PYNQ_REMOTE_SOURCE = "C:\path\to\PYNQ.remote\applications\PYNQ"
 .\scripts\setup_host.ps1
 .\.venv\Scripts\Activate.ps1
-$env:PYNQ_REMOTE_DEVICES = "192.168.2.197"
+$env:PYNQ_REMOTE_DEVICES = "<board-address>"
 $env:PYNQ_HELLOWORLD_BOARD = "RFSoC4x2"
 ```
 
@@ -112,7 +112,7 @@ and image hashes.
 On the board, activate the native PYNQ environment and stop the remote service:
 
 ```bash
-cd /home/xilinx/PYNQ-HelloWorld
+cd ~/PYNQ-HelloWorld
 source /usr/local/share/pynq-venv/bin/activate
 unset PYNQ_REMOTE_DEVICES
 export PYNQ_HELLOWORLD_BOARD=RFSoC4x2

@@ -20,7 +20,7 @@ For classic PYNQ local execution, put the pair in the **board clone**. From the
 build workstation, after the repository has been cloned onto the board:
 
 ```sh
-./scripts/deploy_overlay.sh xilinx@192.168.2.197 PYNQ-HelloWorld RFSoC4x2
+./scripts/deploy_overlay.sh <user>@<board-address> PYNQ-HelloWorld RFSoC4x2
 ```
 
 Substitute the board address and `ZCU104` for that target. Classic PYNQ with

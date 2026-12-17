@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-target="${1:-xilinx@192.168.2.197}"
+if [[ $# -lt 1 ]]; then
+    echo "Usage: $0 <user@board-address> [remote-repository] [board]" >&2
+    exit 1
+fi
+target="$1"
 remote_repo="${2:-PYNQ-HelloWorld}"
 board="${3:-RFSoC4x2}"
 local_overlay="boards/${board}/resizer"

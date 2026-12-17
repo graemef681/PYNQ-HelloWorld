@@ -27,7 +27,7 @@ On the workstation, use the normal PYNQ.remote environment:
 
 ```sh
 source .venv/bin/activate
-export PYNQ_REMOTE_DEVICES=192.168.2.197
+export PYNQ_REMOTE_DEVICES=<board-address>
 export PYNQ_HELLOWORLD_BOARD=RFSoC4x2
 ```
 
