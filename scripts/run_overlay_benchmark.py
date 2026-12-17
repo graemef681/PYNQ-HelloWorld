@@ -26,6 +26,8 @@ def arguments():
     parser.add_argument("--results", type=Path, default=REPO / "results")
     parser.add_argument("--cache-state", default="warm-runtime",
                         choices=("warm-runtime", "cold-after-reboot"))
+    parser.add_argument("--load-timeout", type=float, default=120,
+                        help="seconds allowed for one fresh-process load")
     parser.add_argument("--single-output", type=Path, help=argparse.SUPPRESS)
     return parser.parse_args()
 
@@ -39,8 +41,8 @@ def write_csv(path, rows):
 
 def summary(rows):
     phases = (
-        "metadata_parse_ms", "metadata_object_ms", "metadata_total_ms",
-        "download_pre_post_ms", "device_download_ms", "download_total_ms",
+        "path_setup_ms", "metadata_parse_ms", "host_setup_ms",
+        "device_download_ms", "post_download_ms",
         "overlay_total_ms",
     )
     result = []
@@ -78,50 +80,44 @@ def measure_once(args):
 
     def timed_metadata(*call_args, **call_kwargs):
         started = time.perf_counter()
+        phases["metadata_started"] = started
         result = original_metadata(*call_args, **call_kwargs)
-        phases["metadata_parse_ms"] = (time.perf_counter() - started) * 1000
+        phases["metadata_ended"] = time.perf_counter()
+        phases["metadata_parse_ms"] = (phases["metadata_ended"] - started) * 1000
         phases["metadata_from_cache"] = bool(getattr(result, "_from_cache", False))
         return result
 
     device.get_bitfile_metadata = timed_metadata
-    total_started = time.perf_counter()
-    metadata_started = total_started
-    try:
-        overlay = Overlay(str(config.overlay), download=False, device=device)
-    finally:
-        device.get_bitfile_metadata = original_metadata
-    metadata_ended = time.perf_counter()
-
     original_download = device.download
 
     def timed_download(*call_args, **call_kwargs):
         started = time.perf_counter()
+        phases["download_started"] = started
         result = original_download(*call_args, **call_kwargs)
-        phases["device_download_ms"] = (time.perf_counter() - started) * 1000
+        phases["download_ended"] = time.perf_counter()
+        phases["device_download_ms"] = (phases["download_ended"] - started) * 1000
         return result
 
     device.download = timed_download
-    download_started = time.perf_counter()
+    total_started = time.perf_counter()
     try:
-        overlay.download()
+        Overlay(str(config.overlay), device=device)
     finally:
+        device.get_bitfile_metadata = original_metadata
         device.download = original_download
     completed = time.perf_counter()
 
-    metadata_total = (metadata_ended - metadata_started) * 1000
-    download_total = (completed - download_started) * 1000
     return {
         "board": config.board,
         "mode": config.mode,
         "remote_device": config.remote_device or "",
         "pynq_version": pynq_version,
         "overlay": str(config.overlay),
+        "path_setup_ms": (phases["metadata_started"] - total_started) * 1000,
         "metadata_parse_ms": phases["metadata_parse_ms"],
-        "metadata_object_ms": metadata_total - phases["metadata_parse_ms"],
-        "metadata_total_ms": metadata_total,
-        "download_pre_post_ms": download_total - phases["device_download_ms"],
+        "host_setup_ms": (phases["download_started"] - phases["metadata_ended"]) * 1000,
         "device_download_ms": phases["device_download_ms"],
-        "download_total_ms": download_total,
+        "post_download_ms": (completed - phases["download_ended"]) * 1000,
         "overlay_total_ms": (completed - total_started) * 1000,
         "metadata_from_cache": phases["metadata_from_cache"],
         "cache_state": args.cache_state,
@@ -157,7 +153,7 @@ def main():
         "warmup_loads": args.warmup,
         "cache_state": args.cache_state,
         "python_restart_between_loads": True,
-        "boundary": "fresh process: Overlay(download=False) then Overlay.download()",
+        "boundary": "fresh process: Overlay(path), matching the notebook cell",
         "status": "running",
         "unavailable_without_server_instrumentation": [
             "remote_upload_ms", "server_queue_ms", "server_handler_ms",
@@ -166,28 +162,36 @@ def main():
     }
     (path / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     rows = []
-    for index in range(args.warmup + args.frames):
-        single_output = path / f".load-{index:03d}.json"
-        command = [
-            sys.executable, str(Path(__file__).resolve()),
-            "--single-output", str(single_output),
-            "--cache-state", args.cache_state,
-        ]
-        subprocess.run(command, cwd=REPO, check=True)
-        row = json.loads(single_output.read_text())
-        single_output.unlink()
-        metadata["pynq_version"] = row.pop("pynq_version")
-        row.pop("board"); row.pop("mode"); row.pop("remote_device"); row.pop("overlay")
-        row["run"] = index - args.warmup
-        if index >= args.warmup:
-            rows.append(row)
-            write_csv(path / "overlay_runs.csv", rows)
-            write_csv(path / "overlay_summary.csv", summary(rows))
-            print(f"{len(rows):02d}/{args.frames}: {row['overlay_total_ms']:.2f} ms")
-
-    metadata["status"] = "complete"
-    metadata["completed_loads"] = len(rows)
-    (path / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    try:
+        for index in range(args.warmup + args.frames):
+            single_output = path / f".load-{index:03d}.json"
+            command = [
+                sys.executable, str(Path(__file__).resolve()),
+                "--single-output", str(single_output),
+                "--cache-state", args.cache_state,
+            ]
+            subprocess.run(command, cwd=REPO, check=True,
+                           timeout=args.load_timeout)
+            row = json.loads(single_output.read_text())
+            single_output.unlink()
+            metadata["pynq_version"] = row.pop("pynq_version")
+            row.pop("board"); row.pop("mode"); row.pop("remote_device"); row.pop("overlay")
+            row["run"] = index - args.warmup
+            if index >= args.warmup:
+                rows.append(row)
+                write_csv(path / "overlay_runs.csv", rows)
+                write_csv(path / "overlay_summary.csv", summary(rows))
+                print(f"{len(rows):02d}/{args.frames}: {row['overlay_total_ms']:.2f} ms")
+    except (subprocess.SubprocessError, KeyboardInterrupt) as error:
+        metadata["status"] = "incomplete"
+        metadata["failed_load"] = index - args.warmup
+        metadata["failure"] = type(error).__name__
+        raise
+    else:
+        metadata["status"] = "complete"
+    finally:
+        metadata["completed_loads"] = len(rows)
+        (path / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     print("Saved", path)
 
 

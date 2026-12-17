@@ -51,11 +51,15 @@ python scripts/run_overlay_benchmark.py --frames 30 --warmup 3
 
 Each warmup and measured repetition starts a fresh Python process for both
 Classic PYNQ and PYNQ.remote, equivalent to restarting the Jupyter kernel before
-running the load cell. It constructs `Overlay(download=False)` and then calls
-`download()` on that object. The constructor is split into the nested metadata
-parser and remaining Python object/driver construction. Download is split into
-the device method and surrounding cleanup, clock and DTBO work. Their sum is the
-equivalent complete Python overlay-loading boundary.
+running the load cell. Each child runs the normal `Overlay(path)` call used in
+the notebook. Wrappers measure path setup, metadata parsing, host-side object and
+clock setup before the device call, device download, post-download work and the
+complete constructor without changing its control flow.
+
+Each child load has a 120-second timeout. If the board or runtime disappears,
+the result is retained with `status: incomplete`, the completed row count and
+the failing load index. The paper notebook uses only complete runs with the
+normal `Overlay(path)` boundary.
 
 The default campaign is explicitly `warm-runtime`: parser metadata and the
 remote firmware upload may be cached. A cold-after-reboot run is a different
